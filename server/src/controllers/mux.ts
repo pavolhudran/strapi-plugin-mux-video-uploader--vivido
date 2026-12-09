@@ -7,6 +7,7 @@ import { Config, getService } from '../utils';
 import { parseRequest } from '../utils/parse-json-body';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
 import { storeTextTracks, getMuxTextTrackUrl } from '../utils/text-tracks';
+import { parseSigningSecrets, toRawBodyString, verifyMuxWebhookSignature } from '../utils/webhook-signature';
 import { ASSET_MODEL, TEXT_TRACK_MODEL } from '../utils/types';
 
 const processWebhookEvent = async (webhookEvent: any) => {
@@ -598,45 +599,38 @@ const deleteMuxAsset = async (ctx: Context) => {
   ctx.send(result);
 };
 
+const UNPARSED_BODY = Symbol.for('unparsedBody');
+
+// Refused requests get a fixed body; the reason goes to the log only
+const WEBHOOK_CONFIG_FAILURES = ['missing_secret', 'missing_raw_body'];
+
 const muxWebhookHandler = async (ctx: Context) => {
-  const body = ctx.request.body;
-  const sigHttpHeader = ctx.request.headers['mux-signature'];
-
+  const body = ctx.request.body as any;
   const config = await Config.getConfig();
+  const mode = config.webhookSignatureMode === 'warn' ? 'warn' : 'enforce';
 
-  if (
-    sigHttpHeader === undefined ||
-    sigHttpHeader === '' ||
-    (Array.isArray(sigHttpHeader) && sigHttpHeader.length < 0)
-  ) {
-    ctx.throw(401, 'Webhook signature is missing');
+  // Mux signs the exact bytes it sent: verify against the raw body, never a re-serialised object.
+  // Needs `strapi::body` with `includeUnparsed: true` in the host app.
+  const verification = verifyMuxWebhookSignature({
+    rawBody: toRawBodyString(body?.[UNPARSED_BODY]),
+    header: ctx.request.headers['mux-signature'],
+    secrets: parseSigningSecrets(config.webhookSigningSecret),
+  });
+
+  if (verification.valid === false) {
+    const message = `mux-video-uploader: webhook signature check failed (${verification.reason}), mode=${mode}`;
+    if (WEBHOOK_CONFIG_FAILURES.includes(verification.reason)) {
+      strapi.log.error(message);
+    } else {
+      strapi.log.warn(message);
+    }
+
+    if (mode === 'enforce') {
+      ctx.status = verification.reason === 'missing_header' ? 401 : 403;
+      ctx.body = { error: 'invalid_webhook_signature' };
+      return;
+    }
   }
-
-  if (Array.isArray(sigHttpHeader) && sigHttpHeader.length > 1) {
-    ctx.throw(401, 'we have an unexpected amount of signatures');
-  }
-
-  let sig;
-
-  if (Array.isArray(sigHttpHeader)) {
-    sig = sigHttpHeader[0];
-  } else {
-    sig = sigHttpHeader;
-  }
-
-  // TODO: Currently commented out because we should be using the raw request body for verfiying
-  // Webhook signatures, NOT JSON.stringify.  Strapi does not currently allow for access to the
-  // Koa.js request (the middleware used for parsing requests).
-
-  // let isSigValid;
-
-  // try {
-  //   isSigValid = Webhooks.verifyHeader(JSON.stringify(body), sig, config.webhook_signing_secret);
-  // } catch(err) {
-  //   ctx.throw(403, err);
-
-  //   return;
-  // }
 
   try {
     const outcome = await processWebhookEvent(body);
@@ -656,6 +650,9 @@ const muxWebhookHandler = async (ctx: Context) => {
     ctx.send({ error: 'Webhook processing failed' });
   }
 };
+
+// Read by the host app: it refuses webhooks when this marker is missing (same pattern as entitlementGated)
+(muxWebhookHandler as any).signatureVerified = true;
 
 const SIGNABLE_TYPES = ['video', 'thumbnail', 'storyboard', 'animated'];
 // Storyboard is a frame grid of the whole video, so it is gated like video;

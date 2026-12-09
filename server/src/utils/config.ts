@@ -4,6 +4,7 @@ export interface Config {
   accessTokenId?: string;
   secretKey?: string;
   webhookSigningSecret?: string;
+  webhookSignatureMode?: 'enforce' | 'warn';
   playbackSigningId?: string;
   playbackSigningSecret?: string;
 }

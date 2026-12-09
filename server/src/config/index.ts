@@ -5,6 +5,7 @@ export default {
     accessTokenId: '',
     secretKey: '',
     webhookSigningSecret: '',
+    webhookSignatureMode: 'enforce',
     playbackSigningId: '',
     playbackSigningSecret: '',
   },
