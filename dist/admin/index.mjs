@@ -1,4 +1,4 @@
-import { i } from "../_chunks/index-JCPrBN28.mjs";
+import { i } from "../_chunks/index-BIGpjhez.mjs";
 export {
   i as default
 };

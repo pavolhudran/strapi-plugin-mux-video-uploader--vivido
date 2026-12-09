@@ -8,7 +8,7 @@ const React = require("react");
 const reactIntl = require("react-intl");
 const styled = require("styled-components");
 const icons = require("@strapi/icons");
-const index = require("./index-BTa2Yzmb.js");
+const index = require("./index-Jap8IZ5Z.js");
 const luxon = require("luxon");
 const upchunk = require("@mux/upchunk");
 const formik = require("formik");
@@ -1128,7 +1128,7 @@ const Header = (props) => {
     /* @__PURE__ */ jsxRuntime.jsx(ModalNewUpload, { isOpen: isNewUploadOpen, onToggle: handleOnNewUploadClose })
   ] });
 };
-const version = "3.4.0";
+const version = "3.4.2";
 const pluginPkg = {
   version
 };

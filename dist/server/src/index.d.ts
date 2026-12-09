@@ -14,6 +14,7 @@ declare const _default: {
             accessTokenId: string;
             secretKey: string;
             webhookSigningSecret: string;
+            webhookSignatureMode: string;
             playbackSigningId: string;
             playbackSigningSecret: string;
         };

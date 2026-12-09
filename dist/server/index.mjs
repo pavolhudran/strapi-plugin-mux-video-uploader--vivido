@@ -1,5 +1,6 @@
 import { z } from "zod";
 import axios from "axios";
+import crypto from "node:crypto";
 import Mux from "@mux/mux-node";
 const PLUGIN_NAME = "mux-video-uploader";
 const bootstrap = async ({ strapi: strapi2 }) => {
@@ -59,6 +60,7 @@ const config = {
     accessTokenId: "",
     secretKey: "",
     webhookSigningSecret: "",
+    webhookSignatureMode: "enforce",
     playbackSigningId: "",
     playbackSigningSecret: ""
   },
@@ -672,6 +674,59 @@ function parseRequest(ctx, bodySchema, paramsSchema, querySchema) {
     query: query?.data
   };
 }
+const DEFAULT_TOLERANCE_SECONDS = 300;
+const parseSigningSecrets = (value) => typeof value === "string" ? value.split(",").map((secret) => secret.trim()).filter(Boolean) : [];
+const toRawBodyString = (raw) => {
+  if (typeof raw === "string") return raw;
+  if (Buffer.isBuffer(raw)) return raw.toString("utf8");
+  return null;
+};
+const parseSignatureHeader = (header) => {
+  const raw = Array.isArray(header) ? header.length === 1 ? header[0] : null : header;
+  if (typeof raw !== "string" || raw === "") return null;
+  let timestamp = null;
+  const signatures = [];
+  for (const part of raw.split(",")) {
+    const separator = part.indexOf("=");
+    if (separator === -1) continue;
+    const key = part.slice(0, separator).trim();
+    const value = part.slice(separator + 1).trim();
+    if (key === "t" && /^\d{1,12}$/.test(value)) timestamp = Number(value);
+    if (key === "v1" && /^[a-f0-9]{64}$/i.test(value)) signatures.push(value.toLowerCase());
+  }
+  if (timestamp === null || signatures.length === 0) return null;
+  return { timestamp, signatures };
+};
+const computeSignature = (secret, timestamp, rawBody) => crypto.createHmac("sha256", secret).update(`${timestamp}.${rawBody}`, "utf8").digest("hex");
+const safeEqualHex = (left, right) => {
+  const a = Buffer.from(left, "hex");
+  const b = Buffer.from(right, "hex");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+const verifyMuxWebhookSignature = ({
+  rawBody,
+  header,
+  secrets,
+  nowSeconds = Math.floor(Date.now() / 1e3),
+  toleranceSeconds = DEFAULT_TOLERANCE_SECONDS
+}) => {
+  if (secrets.length === 0) return { valid: false, reason: "missing_secret" };
+  if (header === void 0 || header === null || header === "") return { valid: false, reason: "missing_header" };
+  const parsed = parseSignatureHeader(header);
+  if (!parsed) return { valid: false, reason: "malformed_header" };
+  if (typeof rawBody !== "string" || rawBody === "") return { valid: false, reason: "missing_raw_body" };
+  if (Math.abs(nowSeconds - parsed.timestamp) > toleranceSeconds) {
+    return { valid: false, reason: "timestamp_out_of_tolerance" };
+  }
+  let matched = false;
+  for (const secret of secrets) {
+    const expected = computeSignature(secret, parsed.timestamp, rawBody);
+    for (const signature of parsed.signatures) {
+      if (safeEqualHex(expected, signature)) matched = true;
+    }
+  }
+  return matched ? { valid: true } : { valid: false, reason: "signature_mismatch" };
+};
 const processWebhookEvent = async (webhookEvent) => {
   const { type, data } = webhookEvent;
   switch (type) {
@@ -1104,18 +1159,29 @@ const deleteMuxAsset = async (ctx) => {
   }
   ctx.send(result);
 };
+const UNPARSED_BODY = Symbol.for("unparsedBody");
+const WEBHOOK_CONFIG_FAILURES = ["missing_secret", "missing_raw_body"];
 const muxWebhookHandler = async (ctx) => {
   const body = ctx.request.body;
-  const sigHttpHeader = ctx.request.headers["mux-signature"];
-  await getConfig();
-  if (sigHttpHeader === void 0 || sigHttpHeader === "" || Array.isArray(sigHttpHeader) && sigHttpHeader.length < 0) {
-    ctx.throw(401, "Webhook signature is missing");
-  }
-  if (Array.isArray(sigHttpHeader) && sigHttpHeader.length > 1) {
-    ctx.throw(401, "we have an unexpected amount of signatures");
-  }
-  if (Array.isArray(sigHttpHeader)) {
-    sigHttpHeader[0];
+  const config2 = await getConfig();
+  const mode = config2.webhookSignatureMode === "warn" ? "warn" : "enforce";
+  const verification = verifyMuxWebhookSignature({
+    rawBody: toRawBodyString(body?.[UNPARSED_BODY]),
+    header: ctx.request.headers["mux-signature"],
+    secrets: parseSigningSecrets(config2.webhookSigningSecret)
+  });
+  if (verification.valid === false) {
+    const message = `mux-video-uploader: webhook signature check failed (${verification.reason}), mode=${mode}`;
+    if (WEBHOOK_CONFIG_FAILURES.includes(verification.reason)) {
+      strapi.log.error(message);
+    } else {
+      strapi.log.warn(message);
+    }
+    if (mode === "enforce") {
+      ctx.status = verification.reason === "missing_header" ? 401 : 403;
+      ctx.body = { error: "invalid_webhook_signature" };
+      return;
+    }
   }
   try {
     const outcome = await processWebhookEvent(body);
@@ -1132,6 +1198,7 @@ const muxWebhookHandler = async (ctx) => {
     ctx.send({ error: "Webhook processing failed" });
   }
 };
+muxWebhookHandler.signatureVerified = true;
 const SIGNABLE_TYPES = ["video", "thumbnail", "storyboard", "animated"];
 const GATED_TYPES = ["video", "storyboard"];
 const resolveOwningContent = async (assetDocumentId, relations, status) => {
@@ -1594,7 +1661,7 @@ const routes = {
     routes: routes$1
   }
 };
-const version = "3.4.0";
+const version = "3.4.2";
 const pluginPkg = {
   version
 };
