@@ -20,10 +20,12 @@ When testing your builds with Strapi, it is best to compile the Typescript and u
 
 # Releasing
 
-1. Merge feature branches, bug fixes, and whatever changes into `master` after CI passes and PRs are approved
-1. Create a new branch off `master` when you're ready to release a new version
-1. On this branch run `npm version [...]` (see `npm-version` [docs](https://docs.npmjs.com/cli/v7/commands/npm-version) for more info) which will bump the version in `package.json` and make a tag (for example `npm version patch -m "Bump for 3.1.2"`). Follow [SemVer rules](https://semver.org/) for patch/minor/major.
-1. Push the version commit and the tag `git push && git push --tags origin`
-1. Open Pull Request, "Rebase and merge" after approved
-1. Create a new release in the Github UI, give the release a name and add release notes (creating the release will kick off npm publish using Github Actions)
-1. Checkout the `master` branch and pull the latest by running `git checkout master && git pull`
+1. Bump `version` in `package.json` inside the PR (`npm version <x.y.z> --no-git-tag-version`).
+2. Merge the PR into `master`.
+3. Wait for the "Build and Commit Dist" GitHub Action (`.github/workflows/build-and-commit-dist.yml`). It runs the tests, builds and commits the built `dist` as `chore(ci): update dist [skip ci]`.
+4. Tag that commit, not the merge commit: `git fetch origin && git tag v<x.y.z> origin/master && git push origin v<x.y.z>` (check first that `origin/master` is the `chore(ci): update dist` commit).
+5. Bump the tag in the host app's `package.json`.
+
+Never commit `dist` by hand and never tag before the dist commit exists.
+
+**Do NOT create a GitHub Release in the GitHub UI.** A release is the git tag only. Publishing a GitHub Release triggers `.github/workflows/release.yml`, which runs `yarn publish` to the public npm registry.

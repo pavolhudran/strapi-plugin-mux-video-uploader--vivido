@@ -92,9 +92,16 @@ module.exports = ({env}) => ({
 });
 ```
 
+### Webhook signature
+
+- `webhookSigningSecret` — Mux webhook signing secret. Several secrets may be given as a comma-separated list (one per Mux environment). Every webhook is verified: HMAC-SHA256 over `<t>.<raw body>`, 5 minute tolerance.
+- `webhookSignatureMode` — `enforce` (default) refuses unverified webhooks (401 without the header, 403 otherwise). `warn` logs the failure and still processes the event; use it only for the first deploy.
+
+The host app must enable the unparsed body: `{ name: 'strapi::body', config: { includeUnparsed: true } }` in `config/middlewares`.
+
 ## 🪝 Webhooks
 
-**Please note**: We've currently disabled webhook signature verification as there is not a way to access the raw request body from the Koa.js middleware (which [Strapi](https://strapi.io/) is using for parsing requests). This is needed to ensure that we are verifying the signature and that the request JSON payload has properties in the same order that was used for generating the signature.
+**Please note**: Since v3.4.2 every webhook is signature-verified over the raw request body. The host app must enable `includeUnparsed: true` on `strapi::body` (see "Webhook signature" above), otherwise every webhook is refused in `enforce` mode.
 
 When setting up your Webhook configuration in the [Mux Dashboard](https://dashboard.mux.com/settings/webhooks), the "URL to notify" field should be in the format of—
 
