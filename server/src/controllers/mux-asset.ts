@@ -15,6 +15,7 @@ import {
   toPublicAsset,
 } from '../utils/asset-access';
 import { exactPlaybackId, isValidMuxId, parseListWindow, parseSort } from '../utils/asset-query';
+import { isUploader } from '../utils/asset-write';
 import { withSafeErrors } from '../utils/errors';
 import { queryAsset } from '../utils/resolve-mux-asset';
 import { updateTextTracks } from '../utils/text-tracks';
@@ -254,6 +255,23 @@ const create = async (ctx: Context) => {
 
 const update = async (ctx: Context) => {
   const { documentId } = ctx.params;
+  const caller = resolveCaller(ctx);
+
+  if (caller.kind === 'anonymous') {
+    ctx.unauthorized();
+    return;
+  }
+
+  // D09-3: a non-admin caller must be the uploader of the row. Unknown and foreign assets
+  // answer the same 404. A host schema without uploader_user_id has no uploader: admins only.
+  if (caller.kind === 'user') {
+    const row = await strapi.db.query(ASSET_MODEL).findOne({ where: { documentId } });
+    if (!isUploader(row, caller.userId)) {
+      ctx.notFound('mux-asset.notFound');
+      return;
+    }
+  }
+
   const muxAsset = await queryAsset(ASSET_MODEL, documentId, 'findOne');
 
   if (!muxAsset) {

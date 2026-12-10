@@ -7,6 +7,7 @@ vi.mock('../utils', () => ({ Config: { getConfig: mocks.getConfig }, getService:
 vi.mock('../utils/resolve-mux-asset', () => ({ queryAsset: mocks.queryAsset, resolveMuxAsset: vi.fn() }));
 vi.mock('../utils/text-tracks', () => ({ updateTextTracks: vi.fn() }));
 
+import { updateTextTracks } from '../utils/text-tracks';
 import controller from './mux-asset';
 
 const ASSET = 'plugin::mux-video-uploader.mux-asset';
@@ -304,6 +305,7 @@ describe('mux-asset reads (#52)', () => {
 
   describe('writes (#56)', () => {
     it('answer a fixed 500 body instead of the raw error', async () => {
+      dbFindOne.mockResolvedValue(ROW);
       mocks.queryAsset.mockRejectedValue(new Error('duplicate key value violates unique constraint'));
       const ctx = makeCtx(USER, {}, { documentId: 'a1' });
       ctx.request = { body: { title: 'x' } };
@@ -312,6 +314,75 @@ describe('mux-asset reads (#52)', () => {
 
       expect(ctx.status).toBe(500);
       expect(JSON.stringify(ctx.body)).not.toContain('duplicate key');
+    });
+  });
+
+  describe('update (D09-3)', () => {
+    const ctxWithBody = (state: any, body: unknown) => {
+      const ctx = makeCtx(state, {}, { documentId: 'a1' });
+      ctx.request = { body };
+      return ctx;
+    };
+
+    beforeEach(() => {
+      mocks.queryAsset.mockResolvedValue(ROW);
+    });
+
+    it('refuses an anonymous caller', async () => {
+      const ctx = ctxWithBody({}, { title: 'New title' });
+      await controller.update(ctx);
+
+      expect(ctx.unauthorized).toHaveBeenCalled();
+      expect(mocks.queryAsset).not.toHaveBeenCalled();
+    });
+
+    it('lets the uploader change the title', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+
+      const result = await controller.update(ctxWithBody(USER, { title: 'New title' }));
+
+      expect(dbFindOne.mock.calls[0][0].where).toEqual({ documentId: 'a1' });
+      expect(mocks.queryAsset).toHaveBeenCalledWith(ASSET, 'a1', 'update', { data: { title: 'New title' } });
+      expect(result).toEqual({ ok: true });
+    });
+
+    it('answers 404 to another user and changes nothing', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      const ctx = ctxWithBody(OTHER, { title: 'Hijacked', custom_text_tracks: [] });
+
+      await controller.update(ctx);
+
+      expect(ctx.notFound).toHaveBeenCalledWith('mux-asset.notFound');
+      expect(mocks.queryAsset).not.toHaveBeenCalled();
+      expect(updateTextTracks).not.toHaveBeenCalled();
+    });
+
+    it('answers 404 for a row without a stamp, even to the owner of its lesson', async () => {
+      dbFindOne.mockResolvedValue({ ...ROW, uploader_user_id: null, lesson: { profile: { user: { id: 7 } } } });
+      const ctx = ctxWithBody(USER, { title: 'New title' });
+
+      await controller.update(ctx);
+
+      expect(ctx.notFound).toHaveBeenCalled();
+      expect(mocks.queryAsset).not.toHaveBeenCalled();
+    });
+
+    it('answers the same 404 for an unknown asset', async () => {
+      dbFindOne.mockResolvedValue(null);
+      const ctx = ctxWithBody(USER, { title: 'New title' });
+
+      await controller.update(ctx);
+
+      expect(ctx.notFound).toHaveBeenCalledWith('mux-asset.notFound');
+    });
+
+    it('keeps the update open for admins, without the uploader lookup', async () => {
+      for (const state of [ADMIN_PANEL, SITE_ADMIN]) {
+        await expect(controller.update(ctxWithBody(state, { title: 'By admin' }))).resolves.toEqual({ ok: true });
+      }
+
+      expect(dbFindOne).not.toHaveBeenCalled();
+      expect(mocks.queryAsset).toHaveBeenCalledWith(ASSET, 'a1', 'update', { data: { title: 'By admin' } });
     });
   });
 });
