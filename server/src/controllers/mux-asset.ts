@@ -5,13 +5,16 @@ import { Config } from '../utils';
 import {
   contextPopulate,
   hostAttributes,
+  ownerPopulate,
   ownershipFilter,
+  ownerUserIdOf,
   resolveCaller,
   resolvePublicContext,
   toOwnerAsset,
+  toOwnerRow,
   toPublicAsset,
 } from '../utils/asset-access';
-import { exactPlaybackId, parseListWindow, parseSort } from '../utils/asset-query';
+import { exactPlaybackId, isValidMuxId, parseListWindow, parseSort } from '../utils/asset-query';
 import { withSafeErrors } from '../utils/errors';
 import { queryAsset } from '../utils/resolve-mux-asset';
 import { updateTextTracks } from '../utils/text-tracks';
@@ -150,135 +153,142 @@ const count = async (ctx: Context) => {
   return filters ? strapi.documents(ASSET_MODEL).count({ filters } as any) : 0;
 };
 
+// One row the caller owns, as plain scalars; null when it does not exist or belongs to someone else
+const findOwnedRow = async (userId: number, where: Record<string, unknown>) => {
+  const row = await strapi.db.query(ASSET_MODEL).findOne({
+    where,
+    orderBy: { id: 'asc' },
+    populate: ownerPopulate(hostAttributes()),
+  });
+
+  return row && ownerUserIdOf(row) === userId ? toOwnerRow(row) : null;
+};
+
+// Shared flow of the lookups by upload id / asset id / document id: admin → legacy, user → own row, else refuse
+const ownedLookup = async (
+  ctx: Context,
+  id: unknown,
+  where: Record<string, unknown>,
+  legacy: () => Promise<unknown>
+) => {
+  if (!isValidMuxId(id)) {
+    ctx.badRequest('Invalid id');
+    return;
+  }
+
+  const caller = resolveCaller(ctx);
+  if (caller.kind === 'admin') return legacy();
+
+  if (caller.kind === 'anonymous') {
+    ctx.unauthorized();
+    return;
+  }
+
+  const row = await findOwnedRow(caller.userId, where);
+  if (!row) {
+    ctx.notFound('mux-asset.notFound');
+    return;
+  }
+
+  return row;
+};
+
 const findOne = async (ctx: Context) => {
-  try {
-    const { documentId } = ctx.params;
-
-    return await queryAsset(ASSET_MODEL, documentId, 'findOne', { filters: ctx.query });
-  } catch (error) {
-    console.error('FindOne error:', error);
-    throw error;
-  }
-};
-
-const create = async (ctx: Context) => {
-  const body = ctx.request.body;
-
-  try {
-    const result = await strapi.documents(ASSET_MODEL).create({ data: body });
-    return result;
-  } catch (error) {
-    console.error('Create error:', error);
-    throw error;
-  }
-};
-
-const update = async (ctx: Context) => {
-  try {
-    const { documentId } = ctx.params;
-    const muxAsset = await queryAsset(ASSET_MODEL, documentId, 'findOne');
-
-    if (!muxAsset) {
-      ctx.notFound('mux-asset.notFound');
-      return;
-    }
-
-    const { title, custom_text_tracks } = <MuxAssetUpdate>ctx.request.body;
-
-    /** Let Mux's webhook handlers notify us of track changes */
-    await updateTextTracks(muxAsset, custom_text_tracks);
-
-    if (typeof title === 'string' && title) {
-      await queryAsset(ASSET_MODEL, documentId, 'update', { data: { title } });
-    }
-
-    return { ok: true };
-  } catch (error) {
-    console.error('Update error:', error);
-    throw error;
-  }
-};
-
-const del = async (ctx: Context) => {
-  try {
-    const { documentId } = ctx.params;
-
-    return await queryAsset(ASSET_MODEL, documentId, 'delete');
-  } catch (error) {
-    console.error('Delete error:', error);
-    throw error;
-  }
+  const { documentId } = ctx.params;
+  return ownedLookup(ctx, documentId, { documentId }, () => queryAsset(ASSET_MODEL, documentId, 'findOne'));
 };
 
 /**
  * Get mux asset by upload ID
  */
 const getByUploadId = async (ctx: Context) => {
-  try {
-    const { uploadId } = ctx.params;
-
-    if (!uploadId) {
-      return ctx.badRequest('Upload ID is required');
-    }
-
-    return await strapi.db.query(ASSET_MODEL).findOne({
-      where: { upload_id: uploadId },
-    });
-  } catch (error) {
-    console.error('GetByUploadId error:', error);
-    throw error;
-  }
+  const { uploadId } = ctx.params;
+  return ownedLookup(ctx, uploadId, { upload_id: uploadId }, () =>
+    strapi.db.query(ASSET_MODEL).findOne({ where: { upload_id: uploadId } })
+  );
 };
 
 /**
  * Get mux assets by asset ID
  */
 const getByAssetId = async (ctx: Context) => {
-  try {
-    const { assetId } = ctx.params;
-
-    if (!assetId) {
-      return ctx.badRequest('Asset ID is required');
-    }
-
-    return await strapi.db.query(ASSET_MODEL).findOne({
-      where: { asset_id: assetId },
-    });
-  } catch (error) {
-    console.error('GetByAssetId error:', error);
-    throw error;
-  }
+  const { assetId } = ctx.params;
+  return ownedLookup(ctx, assetId, { asset_id: assetId }, () =>
+    strapi.db.query(ASSET_MODEL).findOne({ where: { asset_id: assetId } })
+  );
 };
 
 /**
- * Get mux asset by playback ID
+ * Get mux asset by playback ID: owner → full row, anyone else → public projection of public content
  */
 const getByPlaybackId = async (ctx: Context) => {
-  try {
-    const { playbackId } = ctx.params;
+  const { playbackId } = ctx.params;
 
-    if (!playbackId) {
-      return ctx.badRequest('Playback ID is required');
-    }
-
-    return await strapi.db.query(ASSET_MODEL).findOne({
-      where: { playback_id: playbackId },
-    });
-  } catch (error) {
-    console.error('GetByPlaybackId error:', error);
-    throw error;
+  if (!isValidMuxId(playbackId)) {
+    ctx.badRequest('Invalid id');
+    return;
   }
+
+  const caller = resolveCaller(ctx);
+  if (caller.kind === 'admin') {
+    return strapi.db.query(ASSET_MODEL).findOne({ where: { playback_id: playbackId } });
+  }
+
+  const row =
+    (caller.kind === 'user' ? await findOwnedRow(caller.userId, { playback_id: playbackId }) : null) ??
+    (await findPublicByPlaybackId(playbackId));
+
+  if (!row) {
+    ctx.notFound('mux-asset.notFound');
+    return;
+  }
+
+  return row;
 };
 
+const create = async (ctx: Context) => {
+  const body = ctx.request.body;
+
+  return strapi.documents(ASSET_MODEL).create({ data: body });
+};
+
+const update = async (ctx: Context) => {
+  const { documentId } = ctx.params;
+  const muxAsset = await queryAsset(ASSET_MODEL, documentId, 'findOne');
+
+  if (!muxAsset) {
+    ctx.notFound('mux-asset.notFound');
+    return;
+  }
+
+  const { title, custom_text_tracks } = <MuxAssetUpdate>ctx.request.body;
+
+  /** Let Mux's webhook handlers notify us of track changes */
+  await updateTextTracks(muxAsset, custom_text_tracks);
+
+  if (typeof title === 'string' && title) {
+    await queryAsset(ASSET_MODEL, documentId, 'update', { data: { title } });
+  }
+
+  return { ok: true };
+};
+
+const del = async (ctx: Context) => {
+  const { documentId } = ctx.params;
+
+  return queryAsset(ASSET_MODEL, documentId, 'delete');
+};
+
+// Every action: unexpected errors are logged on the server and answered with a fixed 500 body (#56)
 export default {
-  // readScoped: read by the host app, which refuses asset reads when the marker is missing
+  // readScoped: read by the host app, which refuses asset reads when the marker is missing (#52)
   find: Object.assign(withSafeErrors('mux-asset.find', find), { readScoped: true }),
-  findOne,
+  findOne: withSafeErrors('mux-asset.findOne', findOne),
   count: withSafeErrors('mux-asset.count', count),
-  create,
-  update,
-  del,
-  getByUploadId,
-  getByAssetId,
-  getByPlaybackId,
+  create: withSafeErrors('mux-asset.create', create),
+  update: withSafeErrors('mux-asset.update', update),
+  del: withSafeErrors('mux-asset.del', del),
+  getByUploadId: withSafeErrors('mux-asset.getByUploadId', getByUploadId),
+  getByAssetId: withSafeErrors('mux-asset.getByAssetId', getByAssetId),
+  getByPlaybackId: withSafeErrors('mux-asset.getByPlaybackId', getByPlaybackId),
 };

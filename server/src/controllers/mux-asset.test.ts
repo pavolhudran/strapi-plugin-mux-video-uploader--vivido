@@ -232,4 +232,86 @@ describe('mux-asset reads (#52)', () => {
       await expect(controller.count(makeCtx(ADMIN_PANEL, { filters: {} }))).resolves.toBe(9);
     });
   });
+
+  describe('single reads', () => {
+    const owned = { ...ROW, lesson: { profile: { user: { id: 7 } } } };
+
+    it('refuse anonymous callers on upload id, asset id and document id', async () => {
+      for (const [action, params] of [
+        ['getByUploadId', { uploadId: 'up-1' }],
+        ['getByAssetId', { assetId: 'mux-1' }],
+        ['findOne', { documentId: 'a1' }],
+      ] as const) {
+        const ctx = makeCtx({}, {}, params);
+        await (controller as any)[action](ctx);
+        expect(ctx.unauthorized).toHaveBeenCalled();
+      }
+      expect(dbFindOne).not.toHaveBeenCalled();
+    });
+
+    it('return the row to its owner without relations or the uploader stamp', async () => {
+      dbFindOne.mockResolvedValue(owned);
+
+      const result: any = await controller.getByAssetId(makeCtx(USER, {}, { assetId: 'mux-1' }));
+
+      expect(dbFindOne.mock.calls[0][0].where).toEqual({ asset_id: 'mux-1' });
+      expect(result.asset_id).toBe('mux-1');
+      expect(result).not.toHaveProperty('lesson');
+      expect(result).not.toHaveProperty('uploader_user_id');
+    });
+
+    it('return the row to the uploader of a not yet attached asset', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      const result: any = await controller.getByUploadId(makeCtx(USER, {}, { uploadId: 'up-1' }));
+      expect(result.upload_id).toBe('up-1');
+    });
+
+    it('answer 404 to another user, without saying whether the asset exists', async () => {
+      dbFindOne.mockResolvedValue(owned);
+      const ctx = makeCtx(OTHER, {}, { assetId: 'mux-1' });
+      await controller.getByAssetId(ctx);
+      expect(ctx.notFound).toHaveBeenCalledWith('mux-asset.notFound');
+    });
+
+    it('answer 400 for a malformed id', async () => {
+      const ctx = makeCtx(USER, {}, { assetId: 'a/b' });
+      await controller.getByAssetId(ctx);
+      expect(ctx.badRequest).toHaveBeenCalled();
+      expect(dbFindOne).not.toHaveBeenCalled();
+    });
+
+    it('getByPlaybackId gives a stranger the public projection of public content, else 404', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      lessonFindFirst.mockResolvedValue(PUBLIC_LESSON);
+      const visible: any = await controller.getByPlaybackId(makeCtx({}, {}, { playbackId: 'pb1' }));
+      expect(visible).not.toHaveProperty('asset_id');
+      expect(visible.playback_id).toBe('pb1');
+
+      lessonFindFirst.mockResolvedValue(null);
+      const ctx = makeCtx({}, {}, { playbackId: 'pb1' });
+      await controller.getByPlaybackId(ctx);
+      expect(ctx.notFound).toHaveBeenCalled();
+    });
+
+    it('keep the legacy lookups for admins', async () => {
+      dbFindOne.mockResolvedValue(owned);
+      await expect(controller.getByAssetId(makeCtx(ADMIN_PANEL, {}, { assetId: 'mux-1' }))).resolves.toBe(owned);
+
+      mocks.queryAsset.mockResolvedValue(ROW);
+      await expect(controller.findOne(makeCtx(SITE_ADMIN, {}, { documentId: 'a1' }))).resolves.toBe(ROW);
+    });
+  });
+
+  describe('writes (#56)', () => {
+    it('answer a fixed 500 body instead of the raw error', async () => {
+      mocks.queryAsset.mockRejectedValue(new Error('duplicate key value violates unique constraint'));
+      const ctx = makeCtx(USER, {}, { documentId: 'a1' });
+      ctx.request = { body: { title: 'x' } };
+
+      await controller.update(ctx);
+
+      expect(ctx.status).toBe(500);
+      expect(JSON.stringify(ctx.body)).not.toContain('duplicate key');
+    });
+  });
 });
