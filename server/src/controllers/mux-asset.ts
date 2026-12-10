@@ -15,7 +15,13 @@ import {
   toPublicAsset,
 } from '../utils/asset-access';
 import { exactPlaybackId, isValidMuxId, parseListWindow, parseSort } from '../utils/asset-query';
-import { isUploader, isValidAssetTitle, isValidUploadId, pickCreateData } from '../utils/asset-write';
+import {
+  isUploader,
+  isValidAssetTitle,
+  isValidUploadId,
+  pickCreateData,
+  resolveAssetTitle,
+} from '../utils/asset-write';
 import { withSafeErrors } from '../utils/errors';
 import { queryAsset } from '../utils/resolve-mux-asset';
 import { updateTextTracks } from '../utils/text-tracks';
@@ -262,9 +268,11 @@ const create = async (ctx: Context) => {
 
   const data = pickCreateData(ctx.request.body);
   if (!isValidAssetTitle(data.title)) {
-    ctx.badRequest('title must be a text of 3 to 255 characters');
+    ctx.badRequest('title must be a text of at most 255 characters');
     return;
   }
+  // D09-1b: no title yet (the host app's upload fallback sends '') → placeholder the schema accepts
+  data.title = resolveAssetTitle(data.title);
 
   // D09-1a: an upload id is taken only in the Mux id shape and only when no row has it yet,
   // so nobody can register (and then own through polling) somebody else's upload

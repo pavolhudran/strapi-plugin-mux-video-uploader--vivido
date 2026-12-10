@@ -11,21 +11,34 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 // Accepts the plain body and the Strapi client form { data: { … } }.
-// The title is kept only as text (trimmed); a sent upload_id is passed on as is, the caller validates it.
+// A text title is trimmed; a title of another type and a sent upload_id are passed on as is, the caller validates them.
 export const pickCreateData = (body: unknown): Record<string, unknown> => {
   const source = isPlainObject(body) ? body : {};
   const payload = isPlainObject(source.data) ? source.data : source;
 
   const data: Record<string, unknown> = {};
-  if (typeof payload.title === 'string') data.title = payload.title.trim();
+  if (payload.title !== undefined && payload.title !== null) {
+    data.title = typeof payload.title === 'string' ? payload.title.trim() : payload.title;
+  }
   if (payload.upload_id !== undefined && payload.upload_id !== null) data.upload_id = payload.upload_id;
 
   return data;
 };
 
-// Same limits as the schema (minLength 3, maxLength 255), checked here so the caller gets a 400
-export const isValidAssetTitle = (title: unknown): title is string =>
-  typeof title === 'string' && title.length >= 3 && title.length <= 255;
+// D09-1b: the schema needs a title of 3 to 255 characters and mux-asset has no drafts, so it is checked on
+// every create. Uploads often start before the user has typed a title: those rows get this placeholder,
+// the host app renames the asset when the content is saved.
+export const UNTITLED_ASSET_TITLE = 'Untitled upload';
+
+// A sent title must be text of at most the schema's 255 characters; no title at all is fine
+export const isValidAssetTitle = (title: unknown): boolean =>
+  title === undefined || title === null || (typeof title === 'string' && title.length <= 255);
+
+// Missing, blank or shorter than the schema's 3 characters → placeholder; otherwise the trimmed text
+export const resolveAssetTitle = (title: unknown): string => {
+  const text = typeof title === 'string' ? title.trim() : '';
+  return text.length >= 3 ? text : UNTITLED_ASSET_TITLE;
+};
 
 // Mux upload ids have the same shape as the other Mux ids the plugin accepts
 export const isValidUploadId = (value: unknown): value is string => isValidMuxId(value);

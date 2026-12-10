@@ -317,7 +317,7 @@ describe('mux-asset reads (#52)', () => {
     });
   });
 
-  describe('create (D09-1, D09-1a)', () => {
+  describe('create (D09-1, D09-1a, D09-1b)', () => {
     const CREATED = { id: 9, documentId: 'n1', title: 'My video', upload_id: 'up-new', uploader_user_id: 7 };
     const HOSTILE_BODY = {
       title: '  My video  ',
@@ -374,12 +374,31 @@ describe('mux-asset reads (#52)', () => {
       expect(create).toHaveBeenCalledWith({ data: { title: 'Wrapped', uploader_user_id: 7 } });
     });
 
-    it('answers 400 without a usable title', async () => {
-      for (const body of [{}, { title: 'ab' }, { title: 42 }, { title: 'x'.repeat(256) }, null]) {
+    it('stores the placeholder title when none, a blank or a too short one is sent (D09-1b)', async () => {
+      for (const body of [{}, null, { title: '' }, { title: '   ' }, { title: 'ab' }, { title: null }]) {
+        create.mockClear();
         const ctx = ctxWithBody(USER, body);
         await controller.create(ctx);
-        expect(ctx.badRequest).toHaveBeenCalled();
+        expect(ctx.badRequest).not.toHaveBeenCalled();
+        expect(create).toHaveBeenCalledWith({ data: { title: 'Untitled upload', uploader_user_id: 7 } });
       }
+    });
+
+    it('takes the FE upload fallback body (empty title and an upload id) (D09-1a, D09-1b)', async () => {
+      await controller.create(ctxWithBody(USER, { title: '', upload_id: 'up-new' }));
+
+      expect(create).toHaveBeenCalledWith({
+        data: { title: 'Untitled upload', upload_id: 'up-new', uploader_user_id: 7 },
+      });
+    });
+
+    it('answers 400 for a title that is not a text or longer than 255 characters, before any lookup', async () => {
+      for (const title of [42, { $ne: null }, ['abc'], true, 'x'.repeat(256)]) {
+        const ctx = ctxWithBody(USER, { title, upload_id: 'up-new' });
+        await controller.create(ctx);
+        expect(ctx.badRequest).toHaveBeenCalledWith('title must be a text of at most 255 characters');
+      }
+      expect(dbFindOne).not.toHaveBeenCalled();
       expect(create).not.toHaveBeenCalled();
     });
 

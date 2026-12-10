@@ -10,6 +10,7 @@ import {
   buildThumbnailRequest,
   proxyMuxImage,
 } from '../utils/image-proxy';
+import { resolveAssetTitle } from '../utils/asset-write';
 import { parseRequest } from '../utils/parse-json-body';
 import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
@@ -423,7 +424,7 @@ const postDirectUpload = async (ctx: Context) => {
   });
 
   const data = {
-    title: params.body?.title || '',
+    title: resolveAssetTitle(params.body?.title),
     upload_id: result.id,
     ...config,
   };
@@ -447,7 +448,7 @@ const postRemoteUpload = async (ctx: Context) => {
 
   const data = {
     asset_id: result.id,
-    title: params.body?.title || '',
+    title: resolveAssetTitle(params.body?.title),
     url: params.body.url,
     ...config,
   };

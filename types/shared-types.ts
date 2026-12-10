@@ -144,7 +144,9 @@ export type RequestedUploadData = z.input<typeof UploadData>;
  * Users upload the file directly from the browser via the presigned URL generated in `parseUploadRequest`.
  */
 export const UploadDataWithoutFile = z
-  .object({ title: z.string().min(1) })
+  // D09-1b: the title is optional here (max 255, the schema limit); a missing, blank or too short one becomes
+  // a placeholder in the controller. The admin form (UploadData) still asks for one.
+  .object({ title: z.string().max(255).optional() })
   .and(
     z.discriminatedUnion('upload_type', [
       z.object({ upload_type: z.literal('file') }),
