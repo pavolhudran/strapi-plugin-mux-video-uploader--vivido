@@ -1,10 +1,15 @@
-import axios from 'axios';
 import { Context } from 'koa';
 import { z } from 'zod';
 
 import { StoredTextTrack, UploadConfig, UploadDataWithoutFile } from '../../../types/shared-types';
 import { Config, getService } from '../utils';
 import { requestValidationError } from '../utils/errors';
+import {
+  buildAnimatedRequest,
+  buildStoryboardRequest,
+  buildThumbnailRequest,
+  proxyMuxImage,
+} from '../utils/image-proxy';
 import { parseRequest } from '../utils/parse-json-body';
 import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
@@ -331,62 +336,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
  * @param {string} format - The format of the thumbnail to get
  */
 const thumbnail = async (ctx: Context) => {
-  const { documentId } = ctx.params;
-  const { token, time, width, height, rotate, fit_mode, flip_v, flip_h, format = 'jpg' } = ctx.query;
-
-  let imageUrl = `https://image.mux.com/${documentId}/thumbnail.${format}`;
-
-  const queryParams = new URLSearchParams();
-
-  // Add token if provided
-  if (token) {
-    queryParams.append('token', token as string);
-  }
-
-  // Add optional parameters if provided
-  if (time !== undefined) {
-    queryParams.append('time', time as string);
-  }
-
-  if (width !== undefined) {
-    queryParams.append('width', width as string);
-  }
-
-  if (height !== undefined) {
-    queryParams.append('height', height as string);
-  }
-
-  if (rotate !== undefined) {
-    queryParams.append('rotate', rotate as string);
-  }
-
-  if (fit_mode !== undefined) {
-    queryParams.append('fit_mode', fit_mode as string);
-  }
-
-  if (flip_v !== undefined) {
-    queryParams.append('flip_v', flip_v as string);
-  }
-
-  if (flip_h !== undefined) {
-    queryParams.append('flip_h', flip_h as string);
-  }
-
-  // Append query parameters if any exist
-  const queryString = queryParams.toString();
-  if (queryString) {
-    imageUrl += `?${queryString}`;
-  }
-
-  const response = await axios.get(imageUrl, {
-    responseType: 'stream',
-  });
-
-  // Set the appropriate content type based on requested format
-  const contentType = `image/${format}`;
-
-  ctx.response.set('content-type', contentType);
-  ctx.body = response.data;
+  await proxyMuxImage(ctx, buildThumbnailRequest(ctx.params.documentId, ctx.query));
 };
 
 /**
@@ -398,37 +348,7 @@ const thumbnail = async (ctx: Context) => {
  * @returns {Promise<void>}
  */
 const storyboard = async (ctx: Context) => {
-  const { documentId } = ctx.params;
-  const { token, format = 'webp' } = ctx.query;
-
-  // Determine the file extension based on the path parameter
-  const extension = ctx.path.endsWith('.json') ? 'json' : 'vtt';
-
-  // Build the base URL
-  let imageUrl = `https://image.mux.com/${documentId}/storyboard.${extension}`;
-
-  // Build query parameters
-  const queryParams = new URLSearchParams();
-
-  // Add format parameter (defaults to webp if not specified)
-  queryParams.append('format', format as string);
-
-  // Add token if provided
-  if (token) {
-    queryParams.append('token', token as string);
-  }
-
-  // Append all query parameters
-  imageUrl += `?${queryParams.toString()}`;
-
-  const response = await axios.get(imageUrl, {
-    responseType: 'stream',
-  });
-
-  // Set the appropriate content type based on the requested extension
-  const contentType = `application/${extension}`;
-  ctx.response.set('content-type', contentType);
-  ctx.body = response.data;
+  await proxyMuxImage(ctx, buildStoryboardRequest(ctx.params.documentId, ctx.query));
 };
 
 /**
@@ -442,55 +362,7 @@ const storyboard = async (ctx: Context) => {
  * @param {string} height - The height of the animated GIF or WebP
  */
 const animated = async (ctx: Context) => {
-  const { documentId } = ctx.params;
-  const { token, start, end, width, height, fps, format = 'gif' } = ctx.query;
-
-  // Build the base URL
-  let imageUrl = `https://image.mux.com/${documentId}/animated.${format}`;
-
-  // Build query parameters
-  const queryParams = new URLSearchParams();
-
-  // Add optional parameters if provided
-  if (start !== undefined) {
-    queryParams.append('start', start as string);
-  }
-
-  if (end !== undefined) {
-    queryParams.append('end', end as string);
-  }
-
-  if (width !== undefined) {
-    queryParams.append('width', width as string);
-  }
-
-  if (height !== undefined) {
-    queryParams.append('height', height as string);
-  }
-
-  if (fps !== undefined) {
-    queryParams.append('fps', fps as string);
-  }
-
-  // Add token if provided
-  if (token) {
-    queryParams.append('token', token as string);
-  }
-
-  // Append query parameters if any exist
-  const queryString = queryParams.toString();
-  if (queryString) {
-    imageUrl += `?${queryString}`;
-  }
-
-  const response = await axios.get(imageUrl, {
-    responseType: 'stream',
-  });
-
-  // Set the appropriate content type based on the requested format
-  const contentType = `image/${format}`;
-  ctx.response.set('content-type', contentType);
-  ctx.body = response.data;
+  await proxyMuxImage(ctx, buildAnimatedRequest(ctx.params.documentId, ctx.query));
 };
 
 async function parseUploadRequest(ctx: Context) {
