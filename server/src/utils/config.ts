@@ -9,6 +9,7 @@ export interface Config {
   playbackSigningSecret?: string;
   uploadCorsOrigins?: string | string[];
   publicReadsRequireVerified?: boolean;
+  textTrackSigningSecret?: string;
 }
 
 type GetConfigFunction = () => Promise<Config>;

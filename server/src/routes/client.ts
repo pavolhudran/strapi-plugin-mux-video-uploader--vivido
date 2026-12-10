@@ -74,7 +74,7 @@ const routes = [
     path: '/mux-text-tracks/:documentId',
     handler: 'mux.textTrack',
     config: {
-      description: 'Proxies text track requests to load correctly within the Strapi Admin Dashboard',
+      description: 'Serves a temporary subtitle file to Mux. Needs the signed URL the plugin gave to Mux.',
       policies: [],
       prefix: false,
     },

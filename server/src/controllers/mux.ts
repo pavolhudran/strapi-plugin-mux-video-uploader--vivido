@@ -14,6 +14,7 @@ import { parseRequest } from '../utils/parse-json-body';
 import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
 import { storeTextTracks, getMuxTextTrackUrl } from '../utils/text-tracks';
+import { isValidTextTrackSignature, resolveTextTrackKey } from '../utils/text-track-signature';
 import { parseSigningSecrets, toRawBodyString, verifyMuxWebhookSignature } from '../utils/webhook-signature';
 import { ASSET_MODEL, TEXT_TRACK_MODEL } from '../utils/types';
 
@@ -661,6 +662,21 @@ const signMuxPlaybackId = async (ctx: Context) => {
  **/
 const textTrack = async (ctx: Context) => {
   const { documentId } = ctx.params;
+  const { expires, signature } = ctx.query;
+
+  // Mux is the only caller: it gets a signed URL that expires (decision D09-5).
+  // Everything else gets the same 404 as a missing row.
+  let allowed = false;
+  try {
+    allowed = isValidTextTrackSignature(resolveTextTrackKey(await Config.getConfig()), documentId, expires, signature);
+  } catch {
+    allowed = false;
+  }
+
+  if (!allowed) {
+    ctx.notFound('mux-text-track.notFound');
+    return;
+  }
 
   const track = (await queryAsset(TEXT_TRACK_MODEL, documentId, 'findOne')) as StoredTextTrack | undefined;
 

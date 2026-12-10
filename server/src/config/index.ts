@@ -10,6 +10,7 @@ export default {
     playbackSigningSecret: '',
     uploadCorsOrigins: '',
     publicReadsRequireVerified: true,
+    textTrackSigningSecret: '',
   },
   validator(config: Config) {
     const missingConfigs = [];
