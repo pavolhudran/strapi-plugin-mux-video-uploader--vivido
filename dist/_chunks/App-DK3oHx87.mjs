@@ -6,7 +6,7 @@ import React from "react";
 import { useIntl } from "react-intl";
 import styled from "styled-components";
 import { WarningCircle, Lock, Earth, Plus, Download, Trash, Pencil, Duplicate } from "@strapi/icons";
-import { P as PLUGIN_ID, g as getTranslation, p as pluginPermissions } from "./index-BIGpjhez.mjs";
+import { P as PLUGIN_ID, g as getTranslation, p as pluginPermissions } from "./index-C4D6Powx.mjs";
 import { Duration } from "luxon";
 import { createUpload } from "@mux/upchunk";
 import { useFormik } from "formik";
@@ -418,7 +418,7 @@ const UploadData = z.object({ title: z.string().min(1) }).and(
     z.object({ upload_type: z.literal("url"), url: z.string().url() })
   ])
 ).and(UploadConfig);
-z.object({ title: z.string().min(1) }).and(
+z.object({ title: z.string().max(255).optional() }).and(
   z.discriminatedUnion("upload_type", [
     z.object({ upload_type: z.literal("file") }),
     z.object({ upload_type: z.literal("url"), url: z.string().url() })
@@ -1120,7 +1120,7 @@ const Header = (props) => {
     /* @__PURE__ */ jsx(ModalNewUpload, { isOpen: isNewUploadOpen, onToggle: handleOnNewUploadClose })
   ] });
 };
-const version = "3.4.2";
+const version = "3.5.0";
 const pluginPkg = {
   version
 };

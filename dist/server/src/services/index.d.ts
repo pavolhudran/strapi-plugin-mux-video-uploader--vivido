@@ -1,5 +1,9 @@
 declare const _default: {
     mux: () => {
+        signTextTrack(id: string | number): Promise<{
+            expires: number;
+            signature: string;
+        }>;
         getAssetById(assetId: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
         getAssetByUploadId(uploadId: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
         getDirectUploadUrl({ config, storedTextTracks, corsOrigin, }: {
@@ -30,7 +34,7 @@ declare const _default: {
                 upload_type?: "file" | "url";
             };
             storedTextTracks: import("../../../types/shared-types").StoredTextTrack[];
-            corsOrigin?: string;
+            corsOrigin: string;
         }): Promise<import("@mux/mux-node/resources/video/uploads").Upload>;
         createRemoteAsset({ url, config, storedTextTracks, }: {
             url: string;

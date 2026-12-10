@@ -156,6 +156,8 @@ export declare const CustomTextTrack: z.ZodObject<{
 export type ParsedCustomTextTrack = z.infer<typeof CustomTextTrack>;
 export type StoredTextTrack = ParsedCustomTextTrack & {
     id: string;
+    expires?: number;
+    signature?: string;
 };
 export declare const UploadConfig: z.ZodEffects<z.ZodObject<{
     /**
@@ -573,7 +575,7 @@ export type RequestedUploadData = z.input<typeof UploadData>;
  * Users upload the file directly from the browser via the presigned URL generated in `parseUploadRequest`.
  */
 export declare const UploadDataWithoutFile: z.ZodIntersection<z.ZodIntersection<z.ZodObject<{
-    title: z.ZodString;
+    title: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
     title?: string;
 }, {

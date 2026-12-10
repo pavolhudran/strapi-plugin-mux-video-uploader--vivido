@@ -17,25 +17,25 @@ declare const _default: {
             webhookSignatureMode: string;
             playbackSigningId: string;
             playbackSigningSecret: string;
+            uploadCorsOrigins: string;
+            publicReadsRequireVerified: boolean;
+            textTrackSigningSecret: string;
         };
         validator(config: import("./utils/config").Config): void;
     };
     controllers: {
         'mux-asset': {
-            find: (ctx: import("koa").Context) => Promise<{
-                items: any[];
-                totalCount: number;
-            }>;
-            findOne: (ctx: import("koa").Context) => Promise<any>;
-            count: (ctx: import("koa").Context) => Promise<number>;
-            create: (ctx: import("koa").Context) => Promise<import("@strapi/types/dist/modules/documents").AnyDocument>;
-            update: (ctx: import("koa").Context) => Promise<{
-                ok: boolean;
-            }>;
-            del: (ctx: import("koa").Context) => Promise<any>;
-            getByUploadId: (ctx: import("koa").Context) => Promise<any>;
-            getByAssetId: (ctx: import("koa").Context) => Promise<any>;
-            getByPlaybackId: (ctx: import("koa").Context) => Promise<any>;
+            find: ((ctx: import("koa").Context) => Promise<unknown>) & {
+                readScoped: boolean;
+            };
+            findOne: (ctx: import("koa").Context) => Promise<unknown>;
+            count: (ctx: import("koa").Context) => Promise<unknown>;
+            create: (ctx: import("koa").Context) => Promise<unknown>;
+            update: (ctx: import("koa").Context) => Promise<unknown>;
+            del: (ctx: import("koa").Context) => Promise<unknown>;
+            getByUploadId: (ctx: import("koa").Context) => Promise<unknown>;
+            getByAssetId: (ctx: import("koa").Context) => Promise<unknown>;
+            getByPlaybackId: (ctx: import("koa").Context) => Promise<unknown>;
         };
         mux: {
             postDirectUpload: (ctx: import("koa").Context) => Promise<void>;
@@ -133,6 +133,10 @@ declare const _default: {
     };
     services: {
         mux: () => {
+            signTextTrack(id: string | number): Promise<{
+                expires: number;
+                signature: string;
+            }>;
             getAssetById(assetId: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
             getAssetByUploadId(uploadId: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
             getDirectUploadUrl({ config, storedTextTracks, corsOrigin, }: {
@@ -163,7 +167,7 @@ declare const _default: {
                     upload_type?: "file" | "url";
                 };
                 storedTextTracks: import("../../types/shared-types").StoredTextTrack[];
-                corsOrigin?: string;
+                corsOrigin: string;
             }): Promise<import("@mux/mux-node/resources/video/uploads").Upload>;
             createRemoteAsset({ url, config, storedTextTracks, }: {
                 url: string;

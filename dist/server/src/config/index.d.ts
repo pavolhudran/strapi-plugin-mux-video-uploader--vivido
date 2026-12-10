@@ -7,6 +7,9 @@ declare const _default: {
         webhookSignatureMode: string;
         playbackSigningId: string;
         playbackSigningSecret: string;
+        uploadCorsOrigins: string;
+        publicReadsRequireVerified: boolean;
+        textTrackSigningSecret: string;
     };
     validator(config: Config): void;
 };

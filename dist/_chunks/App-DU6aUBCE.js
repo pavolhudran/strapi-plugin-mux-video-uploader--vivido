@@ -8,7 +8,7 @@ const React = require("react");
 const reactIntl = require("react-intl");
 const styled = require("styled-components");
 const icons = require("@strapi/icons");
-const index = require("./index-Jap8IZ5Z.js");
+const index = require("./index-BDdXNICL.js");
 const luxon = require("luxon");
 const upchunk = require("@mux/upchunk");
 const formik = require("formik");
@@ -426,7 +426,7 @@ const UploadData = zod.z.object({ title: zod.z.string().min(1) }).and(
     zod.z.object({ upload_type: zod.z.literal("url"), url: zod.z.string().url() })
   ])
 ).and(UploadConfig);
-zod.z.object({ title: zod.z.string().min(1) }).and(
+zod.z.object({ title: zod.z.string().max(255).optional() }).and(
   zod.z.discriminatedUnion("upload_type", [
     zod.z.object({ upload_type: zod.z.literal("file") }),
     zod.z.object({ upload_type: zod.z.literal("url"), url: zod.z.string().url() })
@@ -1128,7 +1128,7 @@ const Header = (props) => {
     /* @__PURE__ */ jsxRuntime.jsx(ModalNewUpload, { isOpen: isNewUploadOpen, onToggle: handleOnNewUploadClose })
   ] });
 };
-const version = "3.4.2";
+const version = "3.5.0";
 const pluginPkg = {
   version
 };

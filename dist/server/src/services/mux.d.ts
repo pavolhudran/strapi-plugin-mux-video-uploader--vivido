@@ -16,12 +16,16 @@ export interface UploadRequestConfig {
     signed?: 'true' | 'false';
 }
 declare const muxService: () => {
+    signTextTrack(id: string | number): Promise<{
+        expires: number;
+        signature: string;
+    }>;
     getAssetById(assetId: string): Promise<Mux.Video.Assets.Asset>;
     getAssetByUploadId(uploadId: string): Promise<Mux.Video.Assets.Asset>;
     getDirectUploadUrl({ config, storedTextTracks, corsOrigin, }: {
         config: ParsedUploadConfig;
         storedTextTracks: StoredTextTrack[];
-        corsOrigin?: string;
+        corsOrigin: string;
     }): Promise<Mux.Video.Uploads.Upload>;
     createRemoteAsset({ url, config, storedTextTracks, }: {
         url: string;
