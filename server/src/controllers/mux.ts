@@ -6,6 +6,7 @@ import { StoredTextTrack, UploadConfig, UploadDataWithoutFile } from '../../../t
 import { Config, getService } from '../utils';
 import { requestValidationError } from '../utils/errors';
 import { parseRequest } from '../utils/parse-json-body';
+import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
 import { storeTextTracks, getMuxTextTrackUrl } from '../utils/text-tracks';
 import { parseSigningSecrets, toRawBodyString, verifyMuxWebhookSignature } from '../utils/webhook-signature';
@@ -515,10 +516,29 @@ async function parseUploadRequest(ctx: Context) {
 const postDirectUpload = async (ctx: Context) => {
   const { config, storedTextTracks, params } = await parseUploadRequest(ctx);
 
+  const pluginConfig = await Config.getConfig();
+  const corsOrigin = resolveUploadCorsOrigin(
+    ctx.request.header.origin,
+    parseOriginList(pluginConfig.uploadCorsOrigins),
+    ctx.request.host
+  );
+
+  if (!corsOrigin) {
+    strapi.log.error(
+      '[mux-video-uploader] uploadCorsOrigins is empty and the request is not from the admin panel — refusing to create a direct upload (a wildcard cors_origin is never used)'
+    );
+    ctx.status = 500;
+    ctx.body = {
+      data: null,
+      error: { status: 500, name: 'ConfigurationError', message: 'upload_cors_not_configured' },
+    };
+    return;
+  }
+
   const result = await getService('mux').getDirectUploadUrl({
     config,
     storedTextTracks,
-    corsOrigin: ctx.request.header.origin,
+    corsOrigin,
   });
 
   const data = {

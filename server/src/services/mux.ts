@@ -52,12 +52,16 @@ const muxService = () => ({
   async getDirectUploadUrl({
     config,
     storedTextTracks = [],
-    corsOrigin = '*',
+    corsOrigin,
   }: {
     config: ParsedUploadConfig;
     storedTextTracks: StoredTextTrack[];
-    corsOrigin?: string;
+    corsOrigin: string;
   }): Promise<Mux.Video.Uploads.Upload> {
+    if (!corsOrigin || corsOrigin === '*') {
+      throw new Error('getDirectUploadUrl: corsOrigin must be an explicit origin');
+    }
+
     const { video } = await getMuxClient();
 
     // video_quality is passed natively now (upstream #99); the encoding_tier workaround is gone.

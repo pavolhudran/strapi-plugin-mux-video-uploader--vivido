@@ -8,6 +8,8 @@ export default {
     webhookSignatureMode: 'enforce',
     playbackSigningId: '',
     playbackSigningSecret: '',
+    uploadCorsOrigins: '',
+    publicReadsRequireVerified: true,
   },
   validator(config: Config) {
     const missingConfigs = [];
