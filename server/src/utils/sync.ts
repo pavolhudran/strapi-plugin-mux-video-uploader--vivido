@@ -1,81 +1,119 @@
-import { getService } from '.';
-import { MuxAsset } from '../content-types/mux-asset/types';
+import { getService } from './index';
 import { forEachRateLimit } from './rate-limit';
 import { ASSET_MODEL } from './types';
 
-const ASSET_NO_LONGER_EXISTS = 'Asset does not exist on Mux';
+export const ASSET_NO_LONGER_EXISTS = 'Asset does not exist on Mux';
 
-const sync = async () => {
-  const filters = {
-    $or: [
-      {
-        error_message: { $ne: ASSET_NO_LONGER_EXISTS },
-      },
-      {
-        $or: [
-          { asset_id: { $null: true } },
-          { playback_id: { $null: true } },
-          { duration: { $null: true } },
-          { aspect_ratio: { $null: true } },
-          { is_ready: false },
-        ],
-      },
-    ],
-  };
+const PAGE_SIZE = 100;
 
-  const assets = (await strapi.entityService.findMany(ASSET_MODEL, {
-    filters,
-    limit: -1,
-  })) as MuxAsset[];
+export interface SyncResult {
+  scanned: number;
+  processed: number;
+  failed: number;
+}
 
-  if (assets.length === 0) return;
+// Rows that miss data from Mux and are not already marked as gone
+export const SYNC_FILTER = {
+  $and: [
+    { $or: [{ error_message: { $null: true } }, { error_message: { $ne: ASSET_NO_LONGER_EXISTS } }] },
+    {
+      $or: [
+        { asset_id: { $null: true } },
+        { playback_id: { $null: true } },
+        { duration: { $null: true } },
+        { aspect_ratio: { $null: true } },
+        { isReady: false },
+      ],
+    },
+  ],
+};
 
-  strapi.log.info(`[mux-video-uploader] Found ${assets.length} to be sync'd`);
+const isNotFound = (error: any): boolean => error?.type === 'not_found' || error?.status === 404;
 
-  const predicate = async (a: MuxAsset) => {
-    let asset;
-    try {
-      if (a.asset_id) {
-        asset = await getService('mux').getAssetById(a.asset_id);
-      } else if (a.upload_id) {
-        asset = await getService('mux').getAssetByUploadId(a.upload_id);
-      } else {
-        strapi.log.warn('Unresolvable asset for sync:', JSON.stringify(a));
-        return;
-      }
-    } catch (err: any) {
-      if (err && err.type === 'not_found') {
-        asset = undefined;
-      } else {
-        strapi.log.error('Error when attempting to get asset:', err);
-      }
-    }
+// Refreshes one row from Mux. Throws on a Mux failure other than "not found", so the caller counts it
+// as failed and the row stays as it is (the old code marked such rows as missing).
+export const syncAsset = async (row: any): Promise<void> => {
+  const mux = getService('mux');
+  let asset: any;
+  let gone = false;
 
-    const params: any = {
-      data: {},
-    };
-
-    if (asset) {
-      const playback_id = asset?.playback_ids?.find((playback_id) => playback_id.policy === 'public')?.id;
-      const duration = typeof asset.duration === 'number' ? asset.duration : null;
-
-      params.data.asset_id = asset.id;
-      params.data.aspect_ratio = asset.aspect_ratio;
-      params.data.playback_id = playback_id;
-      params.data.duration = duration;
-      params.data.isReady = true;
+  try {
+    if (row.asset_id) {
+      asset = await mux.getAssetById(row.asset_id);
+    } else if (row.upload_id) {
+      asset = await mux.getAssetByUploadId(row.upload_id);
     } else {
-      params.data.error_message = ASSET_NO_LONGER_EXISTS;
-      params.data.isReady = false;
+      strapi.log.warn(`[mux-video-uploader] sync: mux-asset ${row.id} has neither asset_id nor upload_id`);
+      return;
     }
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+    gone = true;
+  }
 
-    await strapi.entityService.update(ASSET_MODEL, a.id, params);
+  // An upload that Mux has not turned into an asset yet: nothing to copy, nothing to mark
+  if (!asset && !gone) return;
 
-    strapi.log.info(`[mux-video-uploader] Updated mux-asset with id: ${a.id}`);
-  };
+  const data: Record<string, unknown> = {};
 
-  // Respect Mux's 5 requests per second API limit for reading
-  forEachRateLimit<MuxAsset>(assets, predicate, { count: 5 });
+  if (asset) {
+    const playbackIds: Array<{ id: string; policy: string }> = Array.isArray(asset.playback_ids)
+      ? asset.playback_ids
+      : [];
+    const wantedPolicy = row.signed ? 'signed' : 'public';
+    const playbackId = (playbackIds.find((entry) => entry.policy === wantedPolicy) ?? playbackIds[0])?.id;
+
+    data.asset_id = asset.id;
+    data.aspect_ratio = asset.aspect_ratio ?? null;
+    data.duration = typeof asset.duration === 'number' ? asset.duration : null;
+    data.isReady = asset.status === 'ready';
+    if (playbackId) data.playback_id = playbackId;
+  } else {
+    data.error_message = ASSET_NO_LONGER_EXISTS;
+    data.isReady = false;
+  }
+
+  await strapi.db.query(ASSET_MODEL).update({ where: { id: row.id }, data });
+};
+
+// Not called anywhere: bootstrap keeps `sync()` commented out (vivido2-api#55, agreed with Pavol).
+// Keyset pagination (id > last seen) so rows that leave the filter while we work cannot shift pages.
+const sync = async (options: { count?: number; interval?: number } = {}): Promise<SyncResult> => {
+  const result: SyncResult = { scanned: 0, processed: 0, failed: 0 };
+  let lastId = 0;
+
+  for (;;) {
+    const rows: any[] = await strapi.db.query(ASSET_MODEL).findMany({
+      where: { $and: [SYNC_FILTER, { id: { $gt: lastId } }] },
+      orderBy: { id: 'asc' },
+      limit: PAGE_SIZE,
+    });
+
+    if (!rows || rows.length === 0) break;
+
+    result.scanned += rows.length;
+    lastId = rows[rows.length - 1].id;
+
+    // Mux allows 5 read requests per second
+    const batch = await forEachRateLimit(rows, syncAsset, {
+      count: options.count ?? 5,
+      interval: options.interval ?? 1000,
+      onError: (error, row) => strapi.log.error(`[mux-video-uploader] sync failed for mux-asset ${row.id}`, error),
+    });
+
+    result.processed += batch.processed;
+    result.failed += batch.failed;
+
+    if (rows.length < PAGE_SIZE) break;
+  }
+
+  if (result.scanned > 0) {
+    strapi.log.info(
+      `[mux-video-uploader] sync: scanned ${result.scanned}, processed ${result.processed}, failed ${result.failed}`
+    );
+  }
+
+  return result;
 };
 
 export { sync };

@@ -55,6 +55,7 @@ const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
   // Issue was due to multiple instances of the plugin stampeding Mux's API
   // rate limits.  Future work would include a manual invocation from the
   // plugin's settings page.
+  // Disabled on purpose (vivido2-api#55): the sync is fixed and tested but must not run at boot.
   // sync();
 
   await strapi.admin.services.permission.actionProvider.registerMany(actions);
