@@ -1,12 +1,22 @@
-import axios from 'axios';
 import { Context } from 'koa';
 import { z } from 'zod';
 
 import { StoredTextTrack, UploadConfig, UploadDataWithoutFile } from '../../../types/shared-types';
 import { Config, getService } from '../utils';
+import { requestValidationError } from '../utils/errors';
+import {
+  buildAnimatedRequest,
+  buildStoryboardRequest,
+  buildThumbnailRequest,
+  proxyMuxImage,
+} from '../utils/image-proxy';
+import { resolveAssetTitle } from '../utils/asset-write';
 import { parseRequest } from '../utils/parse-json-body';
+import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
 import { storeTextTracks, getMuxTextTrackUrl } from '../utils/text-tracks';
+import { deleteConfirmedTextTrack } from '../utils/text-track-cleanup';
+import { isValidTextTrackSignature, resolveTextTrackKey } from '../utils/text-track-signature';
 import { parseSigningSecrets, toRawBodyString, verifyMuxWebhookSignature } from '../utils/webhook-signature';
 import { ASSET_MODEL, TEXT_TRACK_MODEL } from '../utils/types';
 
@@ -223,6 +233,8 @@ const processWebhookEvent = async (webhookEvent: any) => {
     }
     // Handle video.asset.track.ready webhook
     case 'video.asset.track.ready': {
+      await deleteConfirmedTextTrack(data);
+
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated tracks
@@ -309,6 +321,11 @@ const processWebhookEvent = async (webhookEvent: any) => {
         return undefined;
       }
     }
+    // Mux could not use the subtitle file: the temporary row is of no use any more
+    case 'video.asset.track.errored': {
+      await deleteConfirmedTextTrack(data);
+      return undefined;
+    }
     default:
       return undefined;
   }
@@ -329,62 +346,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
  * @param {string} format - The format of the thumbnail to get
  */
 const thumbnail = async (ctx: Context) => {
-  const { documentId } = ctx.params;
-  const { token, time, width, height, rotate, fit_mode, flip_v, flip_h, format = 'jpg' } = ctx.query;
-
-  let imageUrl = `https://image.mux.com/${documentId}/thumbnail.${format}`;
-
-  const queryParams = new URLSearchParams();
-
-  // Add token if provided
-  if (token) {
-    queryParams.append('token', token as string);
-  }
-
-  // Add optional parameters if provided
-  if (time !== undefined) {
-    queryParams.append('time', time as string);
-  }
-
-  if (width !== undefined) {
-    queryParams.append('width', width as string);
-  }
-
-  if (height !== undefined) {
-    queryParams.append('height', height as string);
-  }
-
-  if (rotate !== undefined) {
-    queryParams.append('rotate', rotate as string);
-  }
-
-  if (fit_mode !== undefined) {
-    queryParams.append('fit_mode', fit_mode as string);
-  }
-
-  if (flip_v !== undefined) {
-    queryParams.append('flip_v', flip_v as string);
-  }
-
-  if (flip_h !== undefined) {
-    queryParams.append('flip_h', flip_h as string);
-  }
-
-  // Append query parameters if any exist
-  const queryString = queryParams.toString();
-  if (queryString) {
-    imageUrl += `?${queryString}`;
-  }
-
-  const response = await axios.get(imageUrl, {
-    responseType: 'stream',
-  });
-
-  // Set the appropriate content type based on requested format
-  const contentType = `image/${format}`;
-
-  ctx.response.set('content-type', contentType);
-  ctx.body = response.data;
+  await proxyMuxImage(ctx, buildThumbnailRequest(ctx.params.documentId, ctx.query));
 };
 
 /**
@@ -396,37 +358,7 @@ const thumbnail = async (ctx: Context) => {
  * @returns {Promise<void>}
  */
 const storyboard = async (ctx: Context) => {
-  const { documentId } = ctx.params;
-  const { token, format = 'webp' } = ctx.query;
-
-  // Determine the file extension based on the path parameter
-  const extension = ctx.path.endsWith('.json') ? 'json' : 'vtt';
-
-  // Build the base URL
-  let imageUrl = `https://image.mux.com/${documentId}/storyboard.${extension}`;
-
-  // Build query parameters
-  const queryParams = new URLSearchParams();
-
-  // Add format parameter (defaults to webp if not specified)
-  queryParams.append('format', format as string);
-
-  // Add token if provided
-  if (token) {
-    queryParams.append('token', token as string);
-  }
-
-  // Append all query parameters
-  imageUrl += `?${queryParams.toString()}`;
-
-  const response = await axios.get(imageUrl, {
-    responseType: 'stream',
-  });
-
-  // Set the appropriate content type based on the requested extension
-  const contentType = `application/${extension}`;
-  ctx.response.set('content-type', contentType);
-  ctx.body = response.data;
+  await proxyMuxImage(ctx, buildStoryboardRequest(ctx.params.documentId, ctx.query));
 };
 
 /**
@@ -440,55 +372,7 @@ const storyboard = async (ctx: Context) => {
  * @param {string} height - The height of the animated GIF or WebP
  */
 const animated = async (ctx: Context) => {
-  const { documentId } = ctx.params;
-  const { token, start, end, width, height, fps, format = 'gif' } = ctx.query;
-
-  // Build the base URL
-  let imageUrl = `https://image.mux.com/${documentId}/animated.${format}`;
-
-  // Build query parameters
-  const queryParams = new URLSearchParams();
-
-  // Add optional parameters if provided
-  if (start !== undefined) {
-    queryParams.append('start', start as string);
-  }
-
-  if (end !== undefined) {
-    queryParams.append('end', end as string);
-  }
-
-  if (width !== undefined) {
-    queryParams.append('width', width as string);
-  }
-
-  if (height !== undefined) {
-    queryParams.append('height', height as string);
-  }
-
-  if (fps !== undefined) {
-    queryParams.append('fps', fps as string);
-  }
-
-  // Add token if provided
-  if (token) {
-    queryParams.append('token', token as string);
-  }
-
-  // Append query parameters if any exist
-  const queryString = queryParams.toString();
-  if (queryString) {
-    imageUrl += `?${queryString}`;
-  }
-
-  const response = await axios.get(imageUrl, {
-    responseType: 'stream',
-  });
-
-  // Set the appropriate content type based on the requested format
-  const contentType = `image/${format}`;
-  ctx.response.set('content-type', contentType);
-  ctx.body = response.data;
+  await proxyMuxImage(ctx, buildAnimatedRequest(ctx.params.documentId, ctx.query));
 };
 
 async function parseUploadRequest(ctx: Context) {
@@ -497,7 +381,7 @@ async function parseUploadRequest(ctx: Context) {
   const config = UploadConfig.safeParse(params.body);
 
   if (!config.success) {
-    throw new Error(config.error.message);
+    throw requestValidationError('body', config.error);
   }
 
   const { custom_text_tracks = [] } = config.data;
@@ -514,14 +398,33 @@ async function parseUploadRequest(ctx: Context) {
 const postDirectUpload = async (ctx: Context) => {
   const { config, storedTextTracks, params } = await parseUploadRequest(ctx);
 
+  const pluginConfig = await Config.getConfig();
+  const corsOrigin = resolveUploadCorsOrigin(
+    ctx.request.header.origin,
+    parseOriginList(pluginConfig.uploadCorsOrigins),
+    ctx.request.host
+  );
+
+  if (!corsOrigin) {
+    strapi.log.error(
+      '[mux-video-uploader] uploadCorsOrigins is empty and the request is not from the admin panel — refusing to create a direct upload (a wildcard cors_origin is never used)'
+    );
+    ctx.status = 500;
+    ctx.body = {
+      data: null,
+      error: { status: 500, name: 'ConfigurationError', message: 'upload_cors_not_configured' },
+    };
+    return;
+  }
+
   const result = await getService('mux').getDirectUploadUrl({
     config,
     storedTextTracks,
-    corsOrigin: ctx.request.header.origin,
+    corsOrigin,
   });
 
   const data = {
-    title: params.body?.title || '',
+    title: resolveAssetTitle(params.body?.title),
     upload_id: result.id,
     ...config,
   };
@@ -545,7 +448,7 @@ const postRemoteUpload = async (ctx: Context) => {
 
   const data = {
     asset_id: result.id,
-    title: params.body?.title || '',
+    title: resolveAssetTitle(params.body?.title),
     url: params.body.url,
     ...config,
   };
@@ -768,6 +671,21 @@ const signMuxPlaybackId = async (ctx: Context) => {
  **/
 const textTrack = async (ctx: Context) => {
   const { documentId } = ctx.params;
+  const { expires, signature } = ctx.query;
+
+  // Mux is the only caller: it gets a signed URL that expires (decision D09-5).
+  // Everything else gets the same 404 as a missing row.
+  let allowed = false;
+  try {
+    allowed = isValidTextTrackSignature(resolveTextTrackKey(await Config.getConfig()), documentId, expires, signature);
+  } catch {
+    allowed = false;
+  }
+
+  if (!allowed) {
+    ctx.notFound('mux-text-track.notFound');
+    return;
+  }
 
   const track = (await queryAsset(TEXT_TRACK_MODEL, documentId, 'findOne')) as StoredTextTrack | undefined;
 

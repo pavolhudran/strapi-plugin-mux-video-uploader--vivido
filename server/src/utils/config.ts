@@ -7,6 +7,9 @@ export interface Config {
   webhookSignatureMode?: 'enforce' | 'warn';
   playbackSigningId?: string;
   playbackSigningSecret?: string;
+  uploadCorsOrigins?: string | string[];
+  publicReadsRequireVerified?: boolean;
+  textTrackSigningSecret?: string;
 }
 
 type GetConfigFunction = () => Promise<Config>;

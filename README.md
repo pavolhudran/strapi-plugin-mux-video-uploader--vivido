@@ -99,6 +99,38 @@ module.exports = ({env}) => ({
 
 The host app must enable the unparsed body: `{ name: 'strapi::body', config: { includeUnparsed: true } }` in `config/middlewares`.
 
+### Uploads, reads and subtitles (since 3.5.0)
+
+- `uploadCorsOrigins` — origins allowed to upload directly to Mux (comma-separated string or array). The upload is created with the request's origin when it is on the list or is the server's own admin panel (same host), otherwise with the first listed origin. With an empty list only admin-panel uploads work; everything else is refused. A wildcard is never sent to Mux.
+- `publicReadsRequireVerified` — default `true`. Anonymous asset lookups require the attached content to be `verified`.
+- `textTrackSigningSecret` — optional. Secret for the signed subtitle URLs given to Mux. When empty, the key is derived from `secretKey`.
+
+#### Who can read `mux-asset` over the content API
+
+| Caller | `GET /mux-asset` | `GET /mux-asset/count`, `/:documentId`, `/upload/:id`, `/asset/:id` | `GET /mux-asset/playback/:id` |
+|---|---|---|---|
+| anonymous | only `filters[playback_id][$eq]=<id>`, only assets attached to published, public content; safe fields | 401 | public content only, safe fields |
+| logged-in user | own assets (through lesson/course/playlist/profile or `uploader_user_id`), plus the anonymous lookup | own assets, else 404 | own asset, else as anonymous |
+| role type `admin`, admin panel | everything | everything | everything |
+
+Caller filters are validated with `strapi.contentAPI.validate.query`; `populate` and `fields` from the caller are ignored; page size is capped at 1000. Keep `mux-asset.find` granted to the public role if other content types populate their `mux_asset` relation for anonymous visitors.
+
+The image proxies (`/thumbnail`, `/storyboard`, `/animated`) validate the playback id, the format and every forwarded parameter (400 otherwise) and answer 404/403/502 for upstream failures.
+
+#### Writes
+
+`POST /mux-asset`: from a caller who is not an admin only `title` and `upload_id` are read from the body (plain or wrapped in `data`); the caller is stored as `uploader_user_id` when the host schema has that attribute, and the answer is the owner view of the new row. `upload_id` is taken only in the Mux id shape (else 400) and only when no other row has it (else 409 `mux-asset.uploadIdTaken`), so a host app that creates its own Mux direct upload can register it and find it again through `/mux-asset/upload/:id` and the `video.upload.asset_created` webhook. Admins can still send any attribute.
+
+Titles: the schema requires 3 to 255 characters and `mux-asset` has no drafts, so the title is checked on every create. A missing, blank or shorter title is stored as `Untitled upload` — in `POST /mux-asset` (non-admin) and in `POST /direct-upload` / `POST /remote-upload`; a sent title must be a string of at most 255 characters (else 400). Rename the asset once the user has given a title.
+
+`PUT /mux-asset/:documentId`: a caller who is not an admin must be the uploader of the row (`uploader_user_id`); otherwise 404. Rows without a stamp can be updated by admins only — a host app that adds the attribute later should stamp its existing rows.
+
+#### Subtitle files
+
+`GET /mux-video-uploader/mux-text-tracks/:id` exists only so Mux can download a subtitle file. The plugin gives Mux a URL with `expires` and `signature` (HMAC-SHA256, valid for 2 hours); any other request gets 404. The temporary `mux-text-track` row is deleted when Mux reports the track `ready` or `errored`, and rows older than 24 hours are removed at boot. Rows of generated captions (`track_id` and `asset_id` set) are kept. `server.url` must be the public URL of the server.
+
+`sync()` in `server/src/utils/sync.ts` is fixed and tested but not called anywhere.
+
 ## 🪝 Webhooks
 
 **Please note**: Since v3.4.2 every webhook is signature-verified over the raw request body. The host app must enable `includeUnparsed: true` on `strapi::body` (see "Webhook signature" above), otherwise every webhook is refused in `enforce` mode.

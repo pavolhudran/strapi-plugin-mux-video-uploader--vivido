@@ -1,6 +1,7 @@
 import type { Core } from '@strapi/strapi';
 
 import { PLUGIN_NAME } from './constants/index';
+import { purgeStaleTextTracks } from './utils/text-track-cleanup';
 
 const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
   // @ts-ignore - No types for global strapi variable
@@ -55,7 +56,19 @@ const bootstrap = async ({ strapi }: { strapi: Core.Strapi }) => {
   // Issue was due to multiple instances of the plugin stampeding Mux's API
   // rate limits.  Future work would include a manual invocation from the
   // plugin's settings page.
+  // Disabled on purpose (vivido2-api#55): the sync is fixed and tested but must not run at boot.
   // sync();
+
+  // Temporary subtitle rows older than a day are dead: their signed URL expired after two hours.
+  // Runs at every boot and deletes nothing the second time. Never blocks the start.
+  try {
+    const purged = await purgeStaleTextTracks();
+    if (purged > 0) {
+      strapi.log.info(`[mux-video-uploader] text tracks: removed ${purged} temporary subtitle rows older than 24 h`);
+    }
+  } catch (error) {
+    strapi.log.warn(`[mux-video-uploader] text tracks: cleanup failed (${(error as Error).message})`);
+  }
 
   await strapi.admin.services.permission.actionProvider.registerMany(actions);
 };

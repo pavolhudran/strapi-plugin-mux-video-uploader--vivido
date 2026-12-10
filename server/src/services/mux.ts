@@ -3,6 +3,7 @@ import Mux from '@mux/mux-node';
 import { ParsedUploadConfig, StoredTextTrack, uploadConfigToNewAssetInput } from '../../../types/shared-types';
 import pluginPkg from '../../../package.json';
 import { Config } from '../utils';
+import { resolveTextTrackKey, signTextTrack } from '../utils/text-track-signature';
 
 export interface UploadRequestConfig {
   /**
@@ -35,6 +36,10 @@ const getMuxClient = async () => {
 };
 
 const muxService = () => ({
+  async signTextTrack(id: string | number) {
+    return signTextTrack(resolveTextTrackKey(await Config.getConfig()), id);
+  },
+
   async getAssetById(assetId: string) {
     const { video } = await getMuxClient();
 
@@ -52,12 +57,16 @@ const muxService = () => ({
   async getDirectUploadUrl({
     config,
     storedTextTracks = [],
-    corsOrigin = '*',
+    corsOrigin,
   }: {
     config: ParsedUploadConfig;
     storedTextTracks: StoredTextTrack[];
-    corsOrigin?: string;
+    corsOrigin: string;
   }): Promise<Mux.Video.Uploads.Upload> {
+    if (!corsOrigin || corsOrigin === '*') {
+      throw new Error('getDirectUploadUrl: corsOrigin must be an explicit origin');
+    }
+
     const { video } = await getMuxClient();
 
     // video_quality is passed natively now (upstream #99); the encoding_tier workaround is gone.

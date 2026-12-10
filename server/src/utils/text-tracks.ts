@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getService } from '.';
 import { ParsedCustomTextTrack, StoredTextTrack, TextTrackFile } from '../../../types/shared-types';
 import { MuxAsset, MuxAssetUpdate } from '../content-types/mux-asset/types';
-import { TEXT_TRACK_MODEL } from './types';
+import { TEXT_TRACK_MODEL, TEXT_TRACK_PASSTHROUGH_PREFIX } from './types';
 
 const pluginId = 'mux-video-uploader';
 
@@ -12,8 +12,9 @@ export async function storeTextTracks(custom_text_tracks: ParsedCustomTextTrack[
   return await Promise.all(
     custom_text_tracks.map(async (track) => {
       const { id } = await strapi.entityService.create(TEXT_TRACK_MODEL, { data: track });
+      const { expires, signature } = await getService('mux').signTextTrack(id);
 
-      return { ...track, id };
+      return { ...track, id, expires, signature };
     })
   );
 }
@@ -27,14 +28,19 @@ export function storedTextTrackToMuxTrack(track: StoredTextTrack): Mux.Video.Ass
     closed_captions: track.closed_captions,
     language_code: track.language_code,
     name: track.closed_captions ? `${track.name} (CC)` : track.name,
-    url: getStrapiTextTrackUrl(track.id),
+    passthrough: `${TEXT_TRACK_PASSTHROUGH_PREFIX}${track.id}`,
+    url: getStrapiTextTrackUrl(track),
   };
 }
 
 const BACKEND_URI = strapi.config?.server.url;
 
-function getStrapiTextTrackUrl(id: StoredTextTrack['id']) {
-  return `${BACKEND_URI}/${pluginId}/mux-text-tracks/${id}`;
+function getStrapiTextTrackUrl(track: Pick<StoredTextTrack, 'id' | 'expires' | 'signature'>) {
+  const url = `${BACKEND_URI}/${pluginId}/mux-text-tracks/${track.id}`;
+  // No signature → no query. The handler answers 404 to such a URL.
+  if (!track.expires || !track.signature) return url;
+
+  return `${url}?expires=${track.expires}&signature=${track.signature}`;
 }
 
 export function getMuxTextTrackUrl({
