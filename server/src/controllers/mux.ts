@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { StoredTextTrack, UploadConfig, UploadDataWithoutFile } from '../../../types/shared-types';
 import { Config, getService } from '../utils';
+import { requestValidationError } from '../utils/errors';
 import { parseRequest } from '../utils/parse-json-body';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
 import { storeTextTracks, getMuxTextTrackUrl } from '../utils/text-tracks';
@@ -497,7 +498,7 @@ async function parseUploadRequest(ctx: Context) {
   const config = UploadConfig.safeParse(params.body);
 
   if (!config.success) {
-    throw new Error(config.error.message);
+    throw requestValidationError('body', config.error);
   }
 
   const { custom_text_tracks = [] } = config.data;
