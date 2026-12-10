@@ -14,6 +14,7 @@ import { parseRequest } from '../utils/parse-json-body';
 import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
 import { storeTextTracks, getMuxTextTrackUrl } from '../utils/text-tracks';
+import { deleteConfirmedTextTrack } from '../utils/text-track-cleanup';
 import { isValidTextTrackSignature, resolveTextTrackKey } from '../utils/text-track-signature';
 import { parseSigningSecrets, toRawBodyString, verifyMuxWebhookSignature } from '../utils/webhook-signature';
 import { ASSET_MODEL, TEXT_TRACK_MODEL } from '../utils/types';
@@ -231,6 +232,8 @@ const processWebhookEvent = async (webhookEvent: any) => {
     }
     // Handle video.asset.track.ready webhook
     case 'video.asset.track.ready': {
+      await deleteConfirmedTextTrack(data);
+
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated tracks
@@ -316,6 +319,11 @@ const processWebhookEvent = async (webhookEvent: any) => {
         console.log(`INFO: Skipping video.asset.track.ready webhook - no matching asset_id: ${data.asset_id}`);
         return undefined;
       }
+    }
+    // Mux could not use the subtitle file: the temporary row is of no use any more
+    case 'video.asset.track.errored': {
+      await deleteConfirmedTextTrack(data);
+      return undefined;
     }
     default:
       return undefined;
