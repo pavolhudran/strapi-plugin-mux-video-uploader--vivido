@@ -15,7 +15,7 @@ import {
   toPublicAsset,
 } from '../utils/asset-access';
 import { exactPlaybackId, isValidMuxId, parseListWindow, parseSort } from '../utils/asset-query';
-import { isUploader } from '../utils/asset-write';
+import { isUploader, isValidAssetTitle, isValidUploadId, pickCreateData } from '../utils/asset-write';
 import { withSafeErrors } from '../utils/errors';
 import { queryAsset } from '../utils/resolve-mux-asset';
 import { updateTextTracks } from '../utils/text-tracks';
@@ -248,9 +248,46 @@ const getByPlaybackId = async (ctx: Context) => {
 };
 
 const create = async (ctx: Context) => {
-  const body = ctx.request.body;
+  const caller = resolveCaller(ctx);
 
-  return strapi.documents(ASSET_MODEL).create({ data: body });
+  // Admin panel operators and site admins: unchanged
+  if (caller.kind === 'admin') {
+    return strapi.documents(ASSET_MODEL).create({ data: ctx.request.body });
+  }
+
+  if (caller.kind === 'anonymous') {
+    ctx.unauthorized();
+    return;
+  }
+
+  const data = pickCreateData(ctx.request.body);
+  if (!isValidAssetTitle(data.title)) {
+    ctx.badRequest('title must be a text of 3 to 255 characters');
+    return;
+  }
+
+  // D09-1a: an upload id is taken only in the Mux id shape and only when no row has it yet,
+  // so nobody can register (and then own through polling) somebody else's upload
+  if ('upload_id' in data) {
+    if (!isValidUploadId(data.upload_id)) {
+      ctx.badRequest('upload_id must be a Mux upload id');
+      return;
+    }
+
+    const taken = await strapi.db.query(ASSET_MODEL).findOne({ where: { upload_id: data.upload_id }, select: ['id'] });
+    if (taken) {
+      ctx.conflict('mux-asset.uploadIdTaken');
+      return;
+    }
+  }
+
+  // The uploader is always the caller, never a value from the body
+  if ('uploader_user_id' in hostAttributes()) {
+    data.uploader_user_id = caller.userId;
+  }
+
+  const created = await strapi.documents(ASSET_MODEL).create({ data } as any);
+  return toOwnerRow(created);
 };
 
 const update = async (ctx: Context) => {

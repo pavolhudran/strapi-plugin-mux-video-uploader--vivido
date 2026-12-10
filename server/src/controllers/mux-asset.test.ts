@@ -317,6 +317,111 @@ describe('mux-asset reads (#52)', () => {
     });
   });
 
+  describe('create (D09-1, D09-1a)', () => {
+    const CREATED = { id: 9, documentId: 'n1', title: 'My video', upload_id: 'up-new', uploader_user_id: 7 };
+    const HOSTILE_BODY = {
+      title: '  My video  ',
+      asset_id: 'mux-1',
+      playback_id: 'pb1',
+      upload_id: 'up-new',
+      signed: true,
+      isReady: true,
+      asset_data: { passthrough: '{"userId":"1"}' },
+      lesson: 5,
+      uploader_user_id: 99,
+    };
+    let create: ReturnType<typeof vi.fn>;
+
+    const ctxWithBody = (state: any, body: unknown) => {
+      const ctx = makeCtx(state);
+      ctx.request = { body };
+      ctx.conflict = vi.fn();
+      return ctx;
+    };
+
+    beforeEach(() => {
+      create = vi.fn().mockResolvedValue(CREATED);
+      (globalThis as any).strapi.documents = () => ({ create });
+    });
+
+    it('refuses an anonymous caller', async () => {
+      const ctx = ctxWithBody({}, HOSTILE_BODY);
+      await controller.create(ctx);
+
+      expect(ctx.unauthorized).toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('stores only the title and the upload id and stamps the caller as uploader', async () => {
+      const result: any = await controller.create(ctxWithBody(USER, HOSTILE_BODY));
+
+      expect(dbFindOne).toHaveBeenCalledWith(expect.objectContaining({ where: { upload_id: 'up-new' } }));
+      expect(create).toHaveBeenCalledWith({ data: { title: 'My video', upload_id: 'up-new', uploader_user_id: 7 } });
+      expect(result.documentId).toBe('n1');
+      expect(result).not.toHaveProperty('uploader_user_id');
+    });
+
+    it('stores the title alone when no upload id is sent, without a lookup', async () => {
+      await controller.create(ctxWithBody(USER, { title: 'Only title' }));
+
+      expect(dbFindOne).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledWith({ data: { title: 'Only title', uploader_user_id: 7 } });
+    });
+
+    it('reads a body wrapped in data', async () => {
+      await controller.create(ctxWithBody(USER, { data: { title: 'Wrapped', playback_id: 'pb1' } }));
+
+      expect(create).toHaveBeenCalledWith({ data: { title: 'Wrapped', uploader_user_id: 7 } });
+    });
+
+    it('answers 400 without a usable title', async () => {
+      for (const body of [{}, { title: 'ab' }, { title: 42 }, { title: 'x'.repeat(256) }, null]) {
+        const ctx = ctxWithBody(USER, body);
+        await controller.create(ctx);
+        expect(ctx.badRequest).toHaveBeenCalled();
+      }
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('answers 400 for a malformed upload id, without a lookup', async () => {
+      for (const upload_id of ['', 'a/b', 'up 1', 'x'.repeat(129), 42, { $ne: null }, ['up-1']]) {
+        const ctx = ctxWithBody(USER, { title: 'My video', upload_id });
+        await controller.create(ctx);
+        expect(ctx.badRequest).toHaveBeenCalledWith('upload_id must be a Mux upload id');
+      }
+      expect(dbFindOne).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 when another row already has the upload id', async () => {
+      dbFindOne.mockResolvedValue({ id: 3 });
+      const ctx = ctxWithBody(USER, { title: 'My video', upload_id: 'up-1' });
+
+      await controller.create(ctx);
+
+      expect(ctx.conflict).toHaveBeenCalledWith('mux-asset.uploadIdTaken');
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('does not write the stamp when the host schema has no such attribute', async () => {
+      (globalThis as any).strapi.contentType = () => ({ attributes: {} });
+
+      await controller.create(ctxWithBody(USER, HOSTILE_BODY));
+
+      expect(create).toHaveBeenCalledWith({ data: { title: 'My video', upload_id: 'up-new' } });
+    });
+
+    it('keeps the full body for admins, without the upload id lookup', async () => {
+      await controller.create(ctxWithBody(ADMIN_PANEL, HOSTILE_BODY));
+      expect(create).toHaveBeenLastCalledWith({ data: HOSTILE_BODY });
+
+      await controller.create(ctxWithBody(SITE_ADMIN, HOSTILE_BODY));
+      expect(create).toHaveBeenLastCalledWith({ data: HOSTILE_BODY });
+
+      expect(dbFindOne).not.toHaveBeenCalled();
+    });
+  });
+
   describe('update (D09-3)', () => {
     const ctxWithBody = (state: any, body: unknown) => {
       const ctx = makeCtx(state, {}, { documentId: 'a1' });
