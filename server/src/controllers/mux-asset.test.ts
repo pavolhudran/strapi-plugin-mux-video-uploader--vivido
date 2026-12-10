@@ -1,0 +1,235 @@
+import { errors } from '@strapi/utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), queryAsset: vi.fn() }));
+
+vi.mock('../utils', () => ({ Config: { getConfig: mocks.getConfig }, getService: vi.fn() }));
+vi.mock('../utils/resolve-mux-asset', () => ({ queryAsset: mocks.queryAsset, resolveMuxAsset: vi.fn() }));
+vi.mock('../utils/text-tracks', () => ({ updateTextTracks: vi.fn() }));
+
+import controller from './mux-asset';
+
+const ASSET = 'plugin::mux-video-uploader.mux-asset';
+
+const ROW = {
+  id: 3,
+  documentId: 'a1',
+  title: 'T',
+  playback_id: 'pb1',
+  signed: false,
+  isReady: true,
+  duration: 10,
+  aspect_ratio: '16:9',
+  chapters: [],
+  asset_id: 'mux-1',
+  upload_id: 'up-1',
+  asset_data: { passthrough: 'x' },
+  uploader_user_id: 7,
+};
+
+const PUBLIC_PROFILE = { documentId: 'p1', visibility: 'public', blocked: false, verified: true };
+const PUBLIC_LESSON = {
+  documentId: 'l1',
+  visibility: 'public',
+  blocked: false,
+  verified: true,
+  profile: PUBLIC_PROFILE,
+};
+
+const USER = { user: { id: 7, role: { type: 'creator' } }, auth: { strategy: { name: 'users-permissions' } } };
+const OTHER = { user: { id: 8, role: { type: 'consumer' } }, auth: { strategy: { name: 'users-permissions' } } };
+const SITE_ADMIN = { user: { id: 1, role: { type: 'admin' } } };
+const ADMIN_PANEL = { auth: { strategy: { name: 'admin' } } };
+
+const makeCtx = (state: any = {}, query: any = {}, params: any = {}) =>
+  ({
+    state,
+    query,
+    params,
+    status: 200,
+    body: undefined as unknown,
+    unauthorized: vi.fn(),
+    notFound: vi.fn(),
+    badRequest: vi.fn(),
+  }) as any;
+
+describe('mux-asset reads (#52)', () => {
+  let findMany: ReturnType<typeof vi.fn>;
+  let count: ReturnType<typeof vi.fn>;
+  let dbFindOne: ReturnType<typeof vi.fn>;
+  let lessonFindFirst: ReturnType<typeof vi.fn>;
+  let validateQuery: ReturnType<typeof vi.fn>;
+  let sanitizeQuery: ReturnType<typeof vi.fn>;
+  let log: Record<string, ReturnType<typeof vi.fn>>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    findMany = vi.fn().mockResolvedValue([]);
+    count = vi.fn().mockResolvedValue(0);
+    dbFindOne = vi.fn().mockResolvedValue(null);
+    lessonFindFirst = vi.fn().mockResolvedValue(null);
+    validateQuery = vi.fn().mockResolvedValue(undefined);
+    sanitizeQuery = vi.fn(async (query: unknown) => query);
+    log = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    mocks.getConfig.mockResolvedValue({ publicReadsRequireVerified: true });
+
+    vi.stubGlobal('strapi', {
+      contentType: () => ({ attributes: { lesson: {}, course: {}, playlist: {}, profile: {}, uploader_user_id: {} } }),
+      documents: (uid: string) => {
+        if (uid === ASSET) return { findMany, count };
+        if (uid === 'api::lesson.lesson') return { findFirst: lessonFindFirst };
+        return { findFirst: vi.fn().mockResolvedValue(null) };
+      },
+      db: { query: () => ({ findOne: dbFindOne }) },
+      contentAPI: { validate: { query: validateQuery }, sanitize: { query: sanitizeQuery } },
+      log,
+    });
+  });
+
+  it('marks find as readScoped for the host app', () => {
+    expect((controller.find as any).readScoped).toBe(true);
+  });
+
+  describe('find', () => {
+    it('refuses an anonymous listing without touching the database', async () => {
+      const ctx = makeCtx();
+      await controller.find(ctx);
+      expect(ctx.unauthorized).toHaveBeenCalled();
+      expect(findMany).not.toHaveBeenCalled();
+      expect(dbFindOne).not.toHaveBeenCalled();
+    });
+
+    it('answers an anonymous exact playback lookup of public content with the safe projection', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      lessonFindFirst.mockResolvedValue(PUBLIC_LESSON);
+
+      const result: any = await controller.find(
+        makeCtx({}, { filters: { playback_id: { $eq: 'pb1' } }, populate: '*' })
+      );
+
+      expect(result.totalCount).toBe(1);
+      expect(result.items[0]).toEqual({
+        id: 3,
+        documentId: 'a1',
+        title: 'T',
+        playback_id: 'pb1',
+        signed: false,
+        isReady: true,
+        duration: 10,
+        aspect_ratio: '16:9',
+        chapters: [],
+        lesson: PUBLIC_LESSON,
+      });
+      expect(findMany).not.toHaveBeenCalled();
+    });
+
+    it('answers an empty list when the content is not public', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      lessonFindFirst.mockResolvedValue({ ...PUBLIC_LESSON, visibility: 'private' });
+
+      await expect(controller.find(makeCtx({}, { filters: { playback_id: { $eq: 'pb1' } } }))).resolves.toEqual({
+        items: [],
+        totalCount: 0,
+      });
+    });
+
+    it('lists only assets the caller owns, with validated filters and the fixed populate', async () => {
+      findMany.mockResolvedValue([{ ...ROW, lesson: PUBLIC_LESSON }]);
+      count.mockResolvedValue(1);
+      const callerFilters = { asset_id: { $in: ['mux-1'] } };
+
+      const result: any = await controller.find(
+        makeCtx(USER, {
+          filters: callerFilters,
+          populate: { lesson: { populate: '*' } },
+          pagination: { pageSize: '5000' },
+        })
+      );
+
+      expect(validateQuery).toHaveBeenCalledWith({ filters: callerFilters }, expect.anything(), { auth: USER.auth });
+      expect(sanitizeQuery).toHaveBeenCalled();
+
+      const args = findMany.mock.calls[0][0];
+      expect(args.filters.$and[0].$or).toContainEqual({ uploader_user_id: { $eq: 7 } });
+      expect(args.filters.$and[1]).toEqual(callerFilters);
+      expect(args.limit).toBe(1000);
+      expect(args.populate.lesson).toEqual({
+        fields: ['documentId', 'visibility', 'blocked', 'verified'],
+        populate: { profile: { fields: ['documentId', 'visibility', 'blocked', 'verified'] } },
+      });
+      expect(count).toHaveBeenCalledWith({ filters: args.filters });
+
+      expect(result.totalCount).toBe(1);
+      expect(result.items[0]).not.toHaveProperty('uploader_user_id');
+      expect(result.items[0]).toHaveProperty('asset_data');
+    });
+
+    it('rejects filters that Strapi refuses', async () => {
+      validateQuery.mockRejectedValue(new errors.ValidationError('Invalid key password'));
+      await expect(controller.find(makeCtx(USER, { filters: { password: 'x' } }))).rejects.toBeInstanceOf(
+        errors.ValidationError
+      );
+      expect(findMany).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the public lookup when a user asks for a playback id they do not own', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      lessonFindFirst.mockResolvedValue(PUBLIC_LESSON);
+
+      const result: any = await controller.find(makeCtx(OTHER, { filters: { playback_id: { $eq: 'pb1' } } }));
+
+      expect(findMany).toHaveBeenCalled();
+      expect(result.items[0]).not.toHaveProperty('asset_id');
+      expect(result.items[0].playback_id).toBe('pb1');
+    });
+
+    it('removes duplicate rows', async () => {
+      findMany.mockResolvedValue([ROW, { ...ROW }]);
+      count.mockResolvedValue(1);
+      const result: any = await controller.find(makeCtx(USER));
+      expect(result.items).toHaveLength(1);
+    });
+
+    it('keeps the unscoped list for the admin panel and site admins', async () => {
+      findMany.mockResolvedValue([ROW]);
+      count.mockResolvedValue(1);
+
+      for (const state of [ADMIN_PANEL, SITE_ADMIN]) {
+        const query = { filters: { title: { $containsi: 't' } } };
+        const result: any = await controller.find(makeCtx(state, query));
+        expect(result).toEqual({ items: [ROW], totalCount: 1 });
+      }
+      expect(findMany.mock.calls[0][0]).toMatchObject({ sort: 'createdAt', order: 'desc' });
+      expect(validateQuery).not.toHaveBeenCalled();
+    });
+
+    it('answers a fixed 500 body when the database fails', async () => {
+      findMany.mockRejectedValue(new Error('relation "muxassets" does not exist'));
+      const ctx = makeCtx(USER);
+      await controller.find(ctx);
+      expect(ctx.status).toBe(500);
+      expect(JSON.stringify(ctx.body)).not.toContain('muxassets');
+      expect(log.error).toHaveBeenCalled();
+    });
+  });
+
+  describe('count', () => {
+    it('refuses anonymous callers', async () => {
+      const ctx = makeCtx();
+      await controller.count(ctx);
+      expect(ctx.unauthorized).toHaveBeenCalled();
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it('counts only assets the caller owns', async () => {
+      count.mockResolvedValue(4);
+      await expect(controller.count(makeCtx(USER))).resolves.toBe(4);
+      expect(count.mock.calls[0][0].filters.$and[0].$or).toContainEqual({ uploader_user_id: { $eq: 7 } });
+    });
+
+    it('counts everything for admins', async () => {
+      count.mockResolvedValue(9);
+      await expect(controller.count(makeCtx(ADMIN_PANEL, { filters: {} }))).resolves.toBe(9);
+    });
+  });
+});
