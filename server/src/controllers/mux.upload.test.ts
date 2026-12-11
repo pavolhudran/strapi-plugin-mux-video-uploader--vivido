@@ -118,19 +118,53 @@ describe('upload handlers never leak an unexpected error (v3.5.1)', () => {
     };
   });
 
+  // Same body as the vivido2-api upload error mapping (#56)
+  const MUX_FAILED = {
+    data: null,
+    error: {
+      status: 502,
+      name: 'BadGatewayError',
+      message: 'Video upload service unavailable',
+      details: { code: 'mux_upload_failed' },
+    },
+  };
+
   const muxFailure = () => Object.assign(new Error('Mux raw answer: invalid token abc123'), { status: 401 });
 
-  it('postDirectUpload answers a fixed 500 when Mux fails', async () => {
+  it('postDirectUpload answers 502 mux_upload_failed when Mux fails, never the Mux status or text', async () => {
     mocks.getDirectUploadUrl.mockRejectedValue(muxFailure());
     const ctx = makeCtx({ upload_type: 'file', title: 'My video' });
 
     await expect(muxController.postDirectUpload(ctx)).resolves.toBeUndefined();
 
+    expect(ctx.status).toBe(502);
+    expect(ctx.body).toEqual(MUX_FAILED);
+    expect(ctx.send).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    const log = (globalThis as any).strapi.log;
+    const logged = JSON.stringify([...log.warn.mock.calls, ...log.error.mock.calls]);
+    expect(logged).toContain('upstream status 401');
+    expect(logged).not.toContain('abc123');
+  });
+
+  it('a Mux error that looks like a client error (expose: true) still answers 502', async () => {
+    mocks.getDirectUploadUrl.mockRejectedValue(Object.assign(new Error('Unauthorized'), { status: 401, expose: true }));
+    const ctx = makeCtx({ upload_type: 'file', title: 'My video' });
+
+    await muxController.postDirectUpload(ctx);
+
+    expect(ctx.status).toBe(502);
+    expect(ctx.body).toEqual(MUX_FAILED);
+  });
+
+  it('postRemoteUpload answers a fixed 500 when storing the asset fails', async () => {
+    mocks.create.mockRejectedValue(new Error('relation "muxassets" does not exist'));
+    const ctx = makeCtx({ upload_type: 'url', url: 'https://videos.test/a.mp4', title: 'Remote video' });
+
+    await muxController.postRemoteUpload(ctx);
+
     expect(ctx.status).toBe(500);
     expect(ctx.body).toEqual(GENERIC);
-    expect(JSON.stringify(ctx.body)).not.toContain('abc123');
-    expect(ctx.send).not.toHaveBeenCalled();
-    expect((globalThis as any).strapi.log.error).toHaveBeenCalled();
   });
 
   it('postDirectUpload answers a fixed 500 when storing the asset fails', async () => {
@@ -143,14 +177,14 @@ describe('upload handlers never leak an unexpected error (v3.5.1)', () => {
     expect(ctx.body).toEqual(GENERIC);
   });
 
-  it('postRemoteUpload answers a fixed 500 when Mux fails', async () => {
+  it('postRemoteUpload answers 502 mux_upload_failed when Mux fails', async () => {
     mocks.createRemoteAsset.mockRejectedValue(muxFailure());
     const ctx = makeCtx({ upload_type: 'url', url: 'https://videos.test/a.mp4', title: 'Remote video' });
 
     await expect(muxController.postRemoteUpload(ctx)).resolves.toBeUndefined();
 
-    expect(ctx.status).toBe(500);
-    expect(ctx.body).toEqual(GENERIC);
+    expect(ctx.status).toBe(502);
+    expect(ctx.body).toEqual(MUX_FAILED);
     expect(ctx.send).not.toHaveBeenCalled();
   });
 

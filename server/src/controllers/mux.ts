@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { StoredTextTrack, UploadConfig, UploadDataWithoutFile } from '../../../types/shared-types';
 import { Config, getService } from '../utils';
-import { requestValidationError, withSafeErrors } from '../utils/errors';
+import { callMux, requestValidationError, withUploadErrors } from '../utils/errors';
 import {
   buildAnimatedRequest,
   buildStoryboardRequest,
@@ -417,11 +417,13 @@ const postDirectUpload = async (ctx: Context) => {
     return;
   }
 
-  const result = await getService('mux').getDirectUploadUrl({
-    config,
-    storedTextTracks,
-    corsOrigin,
-  });
+  const result = await callMux(() =>
+    getService('mux').getDirectUploadUrl({
+      config,
+      storedTextTracks,
+      corsOrigin,
+    })
+  );
 
   const data = {
     title: resolveAssetTitle(params.body?.title),
@@ -444,12 +446,13 @@ const postRemoteUpload = async (ctx: Context) => {
     return;
   }
 
-  const result = await getService('mux').createRemoteAsset({ config, storedTextTracks, url: params.body.url });
+  const { url } = params.body;
+  const result = await callMux(() => getService('mux').createRemoteAsset({ config, storedTextTracks, url }));
 
   const data = {
     asset_id: result.id,
     title: resolveAssetTitle(params.body?.title),
-    url: params.body.url,
+    url,
     ...config,
   };
 
@@ -701,9 +704,10 @@ const textTrack = async (ctx: Context) => {
 };
 
 export default {
-  // Validation errors (400) pass through; a Mux or database failure is logged and answered with a fixed 500
-  postDirectUpload: withSafeErrors('mux.postDirectUpload', postDirectUpload),
-  postRemoteUpload: withSafeErrors('mux.postRemoteUpload', postRemoteUpload),
+  // Validation errors (400) pass through; a failing Mux call answers 502 mux_upload_failed,
+  // any other unexpected error (database …) a fixed 500. Neither carries the original text.
+  postDirectUpload: withUploadErrors('mux.postDirectUpload', postDirectUpload),
+  postRemoteUpload: withUploadErrors('mux.postRemoteUpload', postRemoteUpload),
   deleteMuxAsset,
   muxWebhookHandler,
   thumbnail,
