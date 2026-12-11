@@ -1,6 +1,6 @@
 {
   "name": "strapi-plugin-mux-video-uploader",
-  "version": "3.5.0",
+  "version": "3.5.1",
   "description": "This plugin allows you to upload your content to Mux and use it with Strapi.",
   "license": "MIT",
   "type": "commonjs",
@@ -39,7 +39,6 @@
     "@mux/upchunk": "^3.5.0",
     "@strapi/design-system": "^2.0.0-rc.12",
     "@strapi/icons": "^2.0.0-rc.12",
-    "@strapi/utils": "^5.23.6",
     "axios": "^1.7.7",
     "copy-to-clipboard": "^3.3.3",
     "formik": "^2.4.6",
@@ -52,6 +51,7 @@
     "@strapi/sdk-plugin": "^5.2.6",
     "@strapi/strapi": "^5.23.6",
     "@strapi/typescript-utils": "^5.4.0",
+    "@strapi/utils": "^5.23.6",
     "@types/luxon": "^3.4.2",
     "@types/react": "^18.3.9",
     "@types/react-dom": "^18.3.0",
@@ -68,6 +68,7 @@
   "peerDependencies": {
     "@strapi/sdk-plugin": "^5.2.6",
     "@strapi/strapi": "^5.4.0",
+    "@strapi/utils": "^5.4.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.2",

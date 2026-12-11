@@ -99,3 +99,101 @@ describe('upload handlers store a usable title (D09-1b)', () => {
     });
   });
 });
+
+describe('upload handlers never leak an unexpected error (v3.5.1)', () => {
+  const GENERIC = {
+    data: null,
+    error: { status: 500, name: 'InternalServerError', message: 'Internal Server Error' },
+  };
+
+  beforeEach(() => {
+    mocks.getConfig.mockReset().mockResolvedValue({ uploadCorsOrigins: 'https://app.test' });
+    mocks.getDirectUploadUrl.mockReset().mockResolvedValue({ id: 'up-1', url: 'https://storage.test/up-1' });
+    mocks.createRemoteAsset.mockReset().mockResolvedValue({ id: 'as-1' });
+    mocks.storeTextTracks.mockReset().mockResolvedValue([]);
+    mocks.create.mockReset().mockResolvedValue({ id: 1 });
+    (globalThis as any).strapi = {
+      documents: () => ({ create: mocks.create }),
+      log: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+    };
+  });
+
+  // Same body as the vivido2-api upload error mapping (#56)
+  const MUX_FAILED = {
+    data: null,
+    error: {
+      status: 502,
+      name: 'BadGatewayError',
+      message: 'Video upload service unavailable',
+      details: { code: 'mux_upload_failed' },
+    },
+  };
+
+  const muxFailure = () => Object.assign(new Error('Mux raw answer: invalid token abc123'), { status: 401 });
+
+  it('postDirectUpload answers 502 mux_upload_failed when Mux fails, never the Mux status or text', async () => {
+    mocks.getDirectUploadUrl.mockRejectedValue(muxFailure());
+    const ctx = makeCtx({ upload_type: 'file', title: 'My video' });
+
+    await expect(muxController.postDirectUpload(ctx)).resolves.toBeUndefined();
+
+    expect(ctx.status).toBe(502);
+    expect(ctx.body).toEqual(MUX_FAILED);
+    expect(ctx.send).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    const log = (globalThis as any).strapi.log;
+    const logged = JSON.stringify([...log.warn.mock.calls, ...log.error.mock.calls]);
+    expect(logged).toContain('upstream status 401');
+    expect(logged).not.toContain('abc123');
+  });
+
+  it('a Mux error that looks like a client error (expose: true) still answers 502', async () => {
+    mocks.getDirectUploadUrl.mockRejectedValue(Object.assign(new Error('Unauthorized'), { status: 401, expose: true }));
+    const ctx = makeCtx({ upload_type: 'file', title: 'My video' });
+
+    await muxController.postDirectUpload(ctx);
+
+    expect(ctx.status).toBe(502);
+    expect(ctx.body).toEqual(MUX_FAILED);
+  });
+
+  it('postRemoteUpload answers a fixed 500 when storing the asset fails', async () => {
+    mocks.create.mockRejectedValue(new Error('relation "muxassets" does not exist'));
+    const ctx = makeCtx({ upload_type: 'url', url: 'https://videos.test/a.mp4', title: 'Remote video' });
+
+    await muxController.postRemoteUpload(ctx);
+
+    expect(ctx.status).toBe(500);
+    expect(ctx.body).toEqual(GENERIC);
+  });
+
+  it('postDirectUpload answers a fixed 500 when storing the asset fails', async () => {
+    mocks.create.mockRejectedValue(new Error('duplicate key value violates unique constraint "x"'));
+    const ctx = makeCtx({ upload_type: 'file', title: 'My video' });
+
+    await muxController.postDirectUpload(ctx);
+
+    expect(ctx.status).toBe(500);
+    expect(ctx.body).toEqual(GENERIC);
+  });
+
+  it('postRemoteUpload answers 502 mux_upload_failed when Mux fails', async () => {
+    mocks.createRemoteAsset.mockRejectedValue(muxFailure());
+    const ctx = makeCtx({ upload_type: 'url', url: 'https://videos.test/a.mp4', title: 'Remote video' });
+
+    await expect(muxController.postRemoteUpload(ctx)).resolves.toBeUndefined();
+
+    expect(ctx.status).toBe(502);
+    expect(ctx.body).toEqual(MUX_FAILED);
+    expect(ctx.send).not.toHaveBeenCalled();
+  });
+
+  it('validation errors still reach Strapi as a ValidationError (400)', async () => {
+    for (const handler of [muxController.postDirectUpload, muxController.postRemoteUpload]) {
+      await expect(handler(makeCtx({ upload_type: 'file', title: 42 }))).rejects.toMatchObject({
+        name: 'ValidationError',
+        message: 'Invalid request body',
+      });
+    }
+  });
+});

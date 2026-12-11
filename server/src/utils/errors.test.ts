@@ -1,7 +1,14 @@
 import { errors } from '@strapi/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { GENERIC_ERROR_BODY, requestValidationError, toValidationDetails, withSafeErrors } from './errors';
+import {
+  GENERIC_ERROR_BODY,
+  MuxUploadError,
+  callMux,
+  requestValidationError,
+  toValidationDetails,
+  withSafeErrors,
+} from './errors';
 import { parseRequest } from './parse-json-body';
 
 const schema = z.object({ title: z.string(), signed: z.boolean() });
@@ -88,5 +95,30 @@ describe('withSafeErrors', () => {
     expect(ctx.body).toEqual(GENERIC_ERROR_BODY);
     expect(JSON.stringify(ctx.body)).not.toContain('muxassets');
     expect(log.error).toHaveBeenCalled();
+  });
+});
+
+describe('callMux', () => {
+  it('returns the result of the Mux call', async () => {
+    await expect(callMux(async () => 'ok')).resolves.toBe('ok');
+  });
+
+  it("passes Strapi's own errors unchanged", async () => {
+    const failure = new errors.ValidationError('bad');
+    await expect(
+      callMux(async () => {
+        throw failure;
+      })
+    ).rejects.toBe(failure);
+  });
+
+  it('turns anything else into a MuxUploadError that keeps the original as cause', async () => {
+    const original = Object.assign(new Error('Unauthorized'), { status: 401, expose: true });
+    const thrown = await callMux(async () => {
+      throw original;
+    }).catch((error) => error);
+
+    expect(thrown).toBeInstanceOf(MuxUploadError);
+    expect(thrown.cause).toBe(original);
   });
 });

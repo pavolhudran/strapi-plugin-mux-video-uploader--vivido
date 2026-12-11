@@ -40,3 +40,54 @@ export const withSafeErrors =
       return undefined;
     }
   };
+
+// --- upload handlers: a failing Mux call answers 502 with a fixed text (same body as vivido2-api #56) ---
+
+export const MUX_UPLOAD_FAILED_BODY = {
+  data: null,
+  error: {
+    status: 502,
+    name: 'BadGatewayError',
+    message: 'Video upload service unavailable',
+    details: { code: 'mux_upload_failed' },
+  },
+};
+
+// Marks an error thrown by the Mux call itself; the original stays as `cause` for the status in the log
+export class MuxUploadError extends Error {
+  constructor(readonly cause: unknown) {
+    super('Mux upload failed');
+    this.name = 'MuxUploadError';
+  }
+}
+
+// Runs the Mux call of an upload. Strapi's own errors pass unchanged; anything else, even a Mux
+// answer that looks like a client error (401, expose), becomes a MuxUploadError — a Mux 401 must
+// never reach the caller as 401 (it would look like an expired session).
+export const callMux = async <T>(call: () => Promise<T>): Promise<T> => {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof errors.ApplicationError) throw error;
+    throw new MuxUploadError(error);
+  }
+};
+
+// withSafeErrors plus: a MuxUploadError answers 502 mux_upload_failed, logged without the Mux text
+export const withUploadErrors = (name: string, handler: (ctx: Context) => Promise<unknown>) =>
+  withSafeErrors(name, async (ctx: Context) => {
+    try {
+      return await handler(ctx);
+    } catch (error) {
+      if (!(error instanceof MuxUploadError)) throw error;
+
+      const cause = error.cause as { name?: string; status?: unknown; statusCode?: unknown } | null;
+      const status = cause?.status ?? cause?.statusCode ?? 'none';
+      strapi.log.warn(
+        `[mux-video-uploader] ${name} failed (${cause?.name ?? 'Error'}, upstream status ${status}) — answering 502`
+      );
+      ctx.status = 502;
+      ctx.body = MUX_UPLOAD_FAILED_BODY;
+      return undefined;
+    }
+  });

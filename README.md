@@ -125,6 +125,14 @@ Titles: the schema requires 3 to 255 characters and `mux-asset` has no drafts, s
 
 `PUT /mux-asset/:documentId`: a caller who is not an admin must be the uploader of the row (`uploader_user_id`); otherwise 404. Rows without a stamp can be updated by admins only — a host app that adds the attribute later should stamp its existing rows.
 
+#### Upload errors (since 3.5.1)
+
+`POST /direct-upload` and `POST /remote-upload` never pass on the text or status of an unexpected error:
+
+- body validation → 400 `ValidationError` with field paths and codes only (unchanged);
+- the Mux call fails (any answer, also 401 / 403, or no answer) → 502 `{ "data": null, "error": { "status": 502, "name": "BadGatewayError", "message": "Video upload service unavailable", "details": { "code": "mux_upload_failed" } } }` — a Mux 401 never reaches the caller as 401, where it would look like an expired session. The server log names the handler, the error class and the upstream status, never the Mux answer;
+- anything else (storing the asset, text tracks …) → the fixed 500 `Internal Server Error` body, logged on the server.
+
 #### Subtitle files
 
 `GET /mux-video-uploader/mux-text-tracks/:id` exists only so Mux can download a subtitle file. The plugin gives Mux a URL with `expires` and `signature` (HMAC-SHA256, valid for 2 hours); any other request gets 404. The temporary `mux-text-track` row is deleted when Mux reports the track `ready` or `errored`, and rows older than 24 hours are removed at boot. Rows of generated captions (`track_id` and `asset_id` set) are kept. `server.url` must be the public URL of the server.
@@ -145,9 +153,28 @@ Where `{STRAPI_BASE_URL}` is the publicly accessible hostname of your [Strapi](h
 
 ## 🧑‍⚖️ Permissions
 
-Currently, anyone with "Super Admin" access to your [Strapi](https://strapi.io/) instance will be able to utilize the plugin for uploading and managing content within the [Strapi](https://strapi.io/) CE version. More sophisticated permissions can be defined for [Strapi](https://strapi.io/) Enterprise users using [RBAC](https://docs.strapi.io/developer-docs/latest/setup-deployment-guides/configurations/optional/rbac.html#declaring-new-conditions).
+**Admin panel.** Anyone with "Super Admin" access to your [Strapi](https://strapi.io/) instance can use the plugin for uploading and managing content in the [Strapi](https://strapi.io/) CE version. More detailed permissions can be defined for [Strapi](https://strapi.io/) Enterprise users using [RBAC](https://docs.strapi.io/developer-docs/latest/setup-deployment-guides/configurations/optional/rbac.html#declaring-new-conditions).
 
-**Please note**: End Users can only have read operation permissions (`find`, `findOne` and `count`). Write operations are not supported due to potential security reasons.
+**Content API (end users).** The routes below are granted per users-permissions role (Settings → Users & Permissions → Roles → Mux-video-uploader). A granted route still applies the checks in the handler (since 3.5.0), so granting an action never exposes other users' assets:
+
+| Action | Route | Check in the handler (since 3.5.0) |
+|---|---|---|
+| `mux-asset.find` | `GET /mux-asset` | anonymous: only `filters[playback_id][$eq]=<id>` of an asset on published, public, not deleted content (also `verified` while `publicReadsRequireVerified` is on, the default), safe fields; no list (401 without that filter); logged-in user: own assets, or the same exact playback lookup when none of them matches; role type `admin`: everything. Keep it granted to the public role if other content types populate their `mux_asset` relation for anonymous visitors. |
+| `mux-asset.count` | `GET /mux-asset/count` | 401 anonymous; counts own assets only |
+| `mux-asset.findOne`, `mux-asset.getByUploadId`, `mux-asset.getByAssetId` | `GET /mux-asset/:documentId`, `/mux-asset/upload/:uploadId`, `/mux-asset/asset/:assetId` | 400 for a malformed id; 401 anonymous; own assets only, else 404 |
+| `mux-asset.getByPlaybackId` | `GET /mux-asset/playback/:playbackId` | own asset, else public content only with safe fields, else 404 |
+| `mux-asset.create` | `POST /mux-asset` | 401 anonymous; non-admin: only `title` and `upload_id` are read (`upload_id` in the Mux id shape and not used by another row, else 400 / 409 `mux-asset.uploadIdTaken`; a title that is not a text or longer than 255 characters → 400; a missing, blank or too short title is stored as `Untitled upload`); the caller is stored as `uploader_user_id` |
+| `mux-asset.update` | `PUT /mux-asset/:documentId` | 401 anonymous; non-admin: only the uploader (`uploader_user_id`), else 404 |
+| `mux.postDirectUpload`, `mux.postRemoteUpload` | `POST /direct-upload`, `POST /remote-upload` | body validated (400 with field path and code; a remote upload needs `url`); direct uploads get a `cors_origin` from `uploadCorsOrigins`, never `*` (500 `upload_cors_not_configured` when the list is empty and the request is not from the admin panel); a missing or too short title is stored as `Untitled upload`; a failing Mux call answers 502 `mux_upload_failed`, any other unexpected error a fixed 500, neither with the original text (since 3.5.1; see "Upload errors"). The plugin checks no owner or profile here and does not record the uploader — grant them only to roles that may upload, or gate them in the host app |
+| `mux.deleteMuxAsset` | `DELETE /mux-asset/:documentId` | no owner check in the plugin — grant it to administrators only, or add an owner check in the host app |
+| `mux.thumbnail`, `mux.storyboard`, `mux.animated` | `GET /thumbnail/:documentId`, `/storyboard/:documentId`, `/animated/:documentId` | input validated (400); upstream errors mapped to 404 / 403 / 502 |
+| `mux.signMuxPlaybackId` | `GET /sign/:playbackId?type=` | only stored assets (else 404); `thumbnail` / `animated` are signed for anyone; `video` / `storyboard` of a lesson / course: free live content for anyone, paid live content for the owner, role type `admin` and entitled callers through the host service `api::entitlement.entitlement.checkPaidSingle` (refused when the host has none), drafts and deleted content for the owner and role type `admin` only; the admin panel bypasses |
+| `mux.textTrack` | `GET /mux-text-tracks/:documentId` | only with the signed, expiring URL the plugin gives to Mux; anything else 404. Mux itself downloads through the open `/mux-video-uploader/mux-text-tracks/:documentId` route, so no role needs this grant |
+| `mux-settings.isConfigured` | `GET /mux-settings` | reports only whether the plugin is configured |
+
+Role type `admin` (users-permissions) is treated like the admin panel: no scoping. Ownership comes from the host's relations (`lesson` / `course` / `playlist` / `profile` → `profile.user`) and from `uploader_user_id` (integer attribute the host adds to the `mux-asset` schema). On a stock schema without them, logged-in users list nothing and only admins can update.
+
+**Please note**: an asset uploaded by one user and attached to another user's content can be updated by the uploader and admins only, not by the content owner.
 
 ## 🤝 Contributing
 
