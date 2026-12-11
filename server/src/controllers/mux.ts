@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { StoredTextTrack, UploadConfig, UploadDataWithoutFile } from '../../../types/shared-types';
 import { Config, getService } from '../utils';
-import { requestValidationError } from '../utils/errors';
+import { requestValidationError, withSafeErrors } from '../utils/errors';
 import {
   buildAnimatedRequest,
   buildStoryboardRequest,
@@ -701,8 +701,9 @@ const textTrack = async (ctx: Context) => {
 };
 
 export default {
-  postDirectUpload,
-  postRemoteUpload,
+  // Validation errors (400) pass through; a Mux or database failure is logged and answered with a fixed 500
+  postDirectUpload: withSafeErrors('mux.postDirectUpload', postDirectUpload),
+  postRemoteUpload: withSafeErrors('mux.postRemoteUpload', postRemoteUpload),
   deleteMuxAsset,
   muxWebhookHandler,
   thumbnail,

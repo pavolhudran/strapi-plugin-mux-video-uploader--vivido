@@ -99,3 +99,67 @@ describe('upload handlers store a usable title (D09-1b)', () => {
     });
   });
 });
+
+describe('upload handlers never leak an unexpected error (v3.5.1)', () => {
+  const GENERIC = {
+    data: null,
+    error: { status: 500, name: 'InternalServerError', message: 'Internal Server Error' },
+  };
+
+  beforeEach(() => {
+    mocks.getConfig.mockReset().mockResolvedValue({ uploadCorsOrigins: 'https://app.test' });
+    mocks.getDirectUploadUrl.mockReset().mockResolvedValue({ id: 'up-1', url: 'https://storage.test/up-1' });
+    mocks.createRemoteAsset.mockReset().mockResolvedValue({ id: 'as-1' });
+    mocks.storeTextTracks.mockReset().mockResolvedValue([]);
+    mocks.create.mockReset().mockResolvedValue({ id: 1 });
+    (globalThis as any).strapi = {
+      documents: () => ({ create: mocks.create }),
+      log: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+    };
+  });
+
+  const muxFailure = () => Object.assign(new Error('Mux raw answer: invalid token abc123'), { status: 401 });
+
+  it('postDirectUpload answers a fixed 500 when Mux fails', async () => {
+    mocks.getDirectUploadUrl.mockRejectedValue(muxFailure());
+    const ctx = makeCtx({ upload_type: 'file', title: 'My video' });
+
+    await expect(muxController.postDirectUpload(ctx)).resolves.toBeUndefined();
+
+    expect(ctx.status).toBe(500);
+    expect(ctx.body).toEqual(GENERIC);
+    expect(JSON.stringify(ctx.body)).not.toContain('abc123');
+    expect(ctx.send).not.toHaveBeenCalled();
+    expect((globalThis as any).strapi.log.error).toHaveBeenCalled();
+  });
+
+  it('postDirectUpload answers a fixed 500 when storing the asset fails', async () => {
+    mocks.create.mockRejectedValue(new Error('duplicate key value violates unique constraint "x"'));
+    const ctx = makeCtx({ upload_type: 'file', title: 'My video' });
+
+    await muxController.postDirectUpload(ctx);
+
+    expect(ctx.status).toBe(500);
+    expect(ctx.body).toEqual(GENERIC);
+  });
+
+  it('postRemoteUpload answers a fixed 500 when Mux fails', async () => {
+    mocks.createRemoteAsset.mockRejectedValue(muxFailure());
+    const ctx = makeCtx({ upload_type: 'url', url: 'https://videos.test/a.mp4', title: 'Remote video' });
+
+    await expect(muxController.postRemoteUpload(ctx)).resolves.toBeUndefined();
+
+    expect(ctx.status).toBe(500);
+    expect(ctx.body).toEqual(GENERIC);
+    expect(ctx.send).not.toHaveBeenCalled();
+  });
+
+  it('validation errors still reach Strapi as a ValidationError (400)', async () => {
+    for (const handler of [muxController.postDirectUpload, muxController.postRemoteUpload]) {
+      await expect(handler(makeCtx({ upload_type: 'file', title: 42 }))).rejects.toMatchObject({
+        name: 'ValidationError',
+        message: 'Invalid request body',
+      });
+    }
+  });
+});
