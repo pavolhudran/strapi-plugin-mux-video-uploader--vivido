@@ -14,8 +14,8 @@ declare const _default: {
         getByPlaybackId: (ctx: import("koa").Context) => Promise<unknown>;
     };
     mux: {
-        postDirectUpload: (ctx: import("koa").Context) => Promise<void>;
-        postRemoteUpload: (ctx: import("koa").Context) => Promise<void>;
+        postDirectUpload: (ctx: import("koa").Context) => Promise<unknown>;
+        postRemoteUpload: (ctx: import("koa").Context) => Promise<unknown>;
         deleteMuxAsset: (ctx: import("koa").Context) => Promise<void>;
         muxWebhookHandler: (ctx: import("koa").Context) => Promise<void>;
         thumbnail: (ctx: import("koa").Context) => Promise<void>;

@@ -447,6 +447,45 @@ const withSafeErrors = (name, handler) => async (ctx) => {
     return void 0;
   }
 };
+const MUX_UPLOAD_FAILED_BODY = {
+  data: null,
+  error: {
+    status: 502,
+    name: "BadGatewayError",
+    message: "Video upload service unavailable",
+    details: { code: "mux_upload_failed" }
+  }
+};
+class MuxUploadError extends Error {
+  constructor(cause) {
+    super("Mux upload failed");
+    this.cause = cause;
+    this.name = "MuxUploadError";
+  }
+}
+const callMux = async (call) => {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof utils.errors.ApplicationError) throw error;
+    throw new MuxUploadError(error);
+  }
+};
+const withUploadErrors = (name, handler) => withSafeErrors(name, async (ctx) => {
+  try {
+    return await handler(ctx);
+  } catch (error) {
+    if (!(error instanceof MuxUploadError)) throw error;
+    const cause = error.cause;
+    const status = cause?.status ?? cause?.statusCode ?? "none";
+    strapi.log.warn(
+      `[mux-video-uploader] ${name} failed (${cause?.name ?? "Error"}, upstream status ${status}) — answering 502`
+    );
+    ctx.status = 502;
+    ctx.body = MUX_UPLOAD_FAILED_BODY;
+    return void 0;
+  }
+});
 const resolveMuxAsset = async (filters) => {
   const muxAssets = await strapi.db.query(ASSET_MODEL).findMany({
     filters
@@ -1512,11 +1551,13 @@ const postDirectUpload = async (ctx) => {
     };
     return;
   }
-  const result = await getService("mux").getDirectUploadUrl({
-    config: config2,
-    storedTextTracks,
-    corsOrigin
-  });
+  const result = await callMux(
+    () => getService("mux").getDirectUploadUrl({
+      config: config2,
+      storedTextTracks,
+      corsOrigin
+    })
+  );
   const data = {
     title: resolveAssetTitle(params.body?.title),
     upload_id: result.id,
@@ -1531,11 +1572,12 @@ const postRemoteUpload = async (ctx) => {
     ctx.badRequest("ValidationError", { errors: { url: ["url cannot be empty"] } });
     return;
   }
-  const result = await getService("mux").createRemoteAsset({ config: config2, storedTextTracks, url: params.body.url });
+  const { url } = params.body;
+  const result = await callMux(() => getService("mux").createRemoteAsset({ config: config2, storedTextTracks, url }));
   const data = {
     asset_id: result.id,
     title: resolveAssetTitle(params.body?.title),
-    url: params.body.url,
+    url,
     ...config2
   };
   await strapi.documents(ASSET_MODEL).create({ data });
@@ -1704,8 +1746,10 @@ const textTrack = async (ctx) => {
   ctx.body = track.file.contents;
 };
 const mux = {
-  postDirectUpload,
-  postRemoteUpload,
+  // Validation errors (400) pass through; a failing Mux call answers 502 mux_upload_failed,
+  // any other unexpected error (database …) a fixed 500. Neither carries the original text.
+  postDirectUpload: withUploadErrors("mux.postDirectUpload", postDirectUpload),
+  postRemoteUpload: withUploadErrors("mux.postRemoteUpload", postRemoteUpload),
   deleteMuxAsset,
   muxWebhookHandler,
   thumbnail,
@@ -2083,7 +2127,7 @@ const routes = {
     routes: routes$1
   }
 };
-const version = "3.5.0";
+const version = "3.5.1";
 const pluginPkg = {
   version
 };
