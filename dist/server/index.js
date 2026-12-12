@@ -1,12 +1,12 @@
 "use strict";
+const crypto = require("node:crypto");
 const utils = require("@strapi/utils");
 const zod = require("zod");
 const axios = require("axios");
-const crypto = require("node:crypto");
 const Mux = require("@mux/mux-node");
 const _interopDefault = (e) => e && e.__esModule ? e : { default: e };
-const axios__default = /* @__PURE__ */ _interopDefault(axios);
 const crypto__default = /* @__PURE__ */ _interopDefault(crypto);
+const axios__default = /* @__PURE__ */ _interopDefault(axios);
 const Mux__default = /* @__PURE__ */ _interopDefault(Mux);
 const PLUGIN_NAME = "mux-video-uploader";
 const pluginId$1 = "mux-video-uploader";
@@ -97,6 +97,173 @@ const destroy = ({ strapi: strapi2 }) => {
 };
 const register = ({ strapi: strapi2 }) => {
 };
+const getConfig = async () => await strapi.config.get(`plugin::${PLUGIN_NAME}`);
+const DEFAULT_TOLERANCE_SECONDS = 300;
+const parseSigningSecrets = (value) => typeof value === "string" ? value.split(",").map((secret) => secret.trim()).filter(Boolean) : [];
+const toRawBodyString = (raw) => {
+  if (typeof raw === "string") return raw;
+  if (Buffer.isBuffer(raw)) return raw.toString("utf8");
+  return null;
+};
+const parseSignatureHeader = (header) => {
+  const raw = Array.isArray(header) ? header.length === 1 ? header[0] : null : header;
+  if (typeof raw !== "string" || raw === "") return null;
+  let timestamp = null;
+  const signatures = [];
+  for (const part of raw.split(",")) {
+    const separator = part.indexOf("=");
+    if (separator === -1) continue;
+    const key = part.slice(0, separator).trim();
+    const value = part.slice(separator + 1).trim();
+    if (key === "t" && /^\d{1,12}$/.test(value)) timestamp = Number(value);
+    if (key === "v1" && /^[a-f0-9]{64}$/i.test(value)) signatures.push(value.toLowerCase());
+  }
+  if (timestamp === null || signatures.length === 0) return null;
+  return { timestamp, signatures };
+};
+const computeSignature = (secret, timestamp, rawBody) => crypto__default.default.createHmac("sha256", secret).update(`${timestamp}.${rawBody}`, "utf8").digest("hex");
+const safeEqualHex = (left, right) => {
+  const a = Buffer.from(left, "hex");
+  const b = Buffer.from(right, "hex");
+  return a.length === b.length && crypto__default.default.timingSafeEqual(a, b);
+};
+const verifyMuxWebhookSignature = ({
+  rawBody,
+  header,
+  secrets,
+  nowSeconds = Math.floor(Date.now() / 1e3),
+  toleranceSeconds = DEFAULT_TOLERANCE_SECONDS
+}) => {
+  if (secrets.length === 0) return { valid: false, reason: "missing_secret" };
+  if (header === void 0 || header === null || header === "") return { valid: false, reason: "missing_header" };
+  const parsed = parseSignatureHeader(header);
+  if (!parsed) return { valid: false, reason: "malformed_header" };
+  if (typeof rawBody !== "string" || rawBody === "") return { valid: false, reason: "missing_raw_body" };
+  if (Math.abs(nowSeconds - parsed.timestamp) > toleranceSeconds) {
+    return { valid: false, reason: "timestamp_out_of_tolerance" };
+  }
+  let matchedIndex = -1;
+  secrets.forEach((secret, index2) => {
+    const expected = computeSignature(secret, parsed.timestamp, rawBody);
+    for (const signature of parsed.signatures) {
+      if (safeEqualHex(expected, signature) && matchedIndex === -1) matchedIndex = index2;
+    }
+  });
+  return matchedIndex >= 0 ? { valid: true, matchedIndex } : { valid: false, reason: "signature_mismatch" };
+};
+const DEFAULT_ACCOUNT = "DEFAULT";
+const ACCOUNT_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,31}$|^creator:[a-z0-9]{1,64}$/;
+class AccountNotConfiguredError extends Error {
+  constructor(account) {
+    super("Mux account not configured");
+    this.code = "mux_account_not_configured";
+    this.name = "AccountNotConfiguredError";
+    this.account = isValidAccountKey(account) ? account : null;
+  }
+}
+const isValidAccountKey = (key) => typeof key === "string" && ACCOUNT_KEY_PATTERN.test(key);
+const isPlainObject$1 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const isUsable = (entry) => isPlainObject$1(entry) && typeof entry.accessTokenId === "string" && entry.accessTokenId !== "" && typeof entry.secretKey === "string" && entry.secretKey !== "";
+const pickCredentials = (entry) => ({
+  accessTokenId: entry.accessTokenId,
+  secretKey: entry.secretKey,
+  playbackSigningId: entry.playbackSigningId,
+  playbackSigningSecret: entry.playbackSigningSecret,
+  webhookSigningSecret: entry.webhookSigningSecret
+});
+const legacyAccount = (config2) => ({
+  key: DEFAULT_ACCOUNT,
+  accessTokenId: config2.accessTokenId ?? "",
+  secretKey: config2.secretKey ?? "",
+  playbackSigningId: config2.playbackSigningId,
+  playbackSigningSecret: config2.playbackSigningSecret,
+  webhookSigningSecret: config2.webhookSigningSecret
+});
+const normaliseKey = (key) => key === void 0 || key === null || key === "" ? DEFAULT_ACCOUNT : key;
+const getAccount = async (key, config2) => {
+  const wanted = normaliseKey(key);
+  if (!isValidAccountKey(wanted)) throw new AccountNotConfiguredError(wanted);
+  const current = config2 ?? await getConfig();
+  if (wanted === DEFAULT_ACCOUNT) return legacyAccount(current);
+  if (typeof current.resolveAccount === "function") {
+    const resolved = await current.resolveAccount(wanted);
+    if (resolved !== null && resolved !== void 0) {
+      if (!isUsable(resolved)) throw new AccountNotConfiguredError(wanted);
+      return { key: wanted, ...pickCredentials(resolved) };
+    }
+  }
+  const entry = isPlainObject$1(current.accounts) ? current.accounts[wanted] : void 0;
+  if (!isUsable(entry)) throw new AccountNotConfiguredError(wanted);
+  return { key: wanted, ...pickCredentials(entry) };
+};
+const accountOfAsset = (row) => {
+  const value = isPlainObject$1(row) ? row.mux_account : void 0;
+  return typeof value === "string" && value !== "" ? value : DEFAULT_ACCOUNT;
+};
+const hasAccountAttribute = () => {
+  try {
+    const attributes = strapi.contentType?.(ASSET_MODEL)?.attributes;
+    return Boolean(attributes && attributes.mux_account);
+  } catch {
+    return false;
+  }
+};
+const accountFilter = (account) => {
+  if (!hasAccountAttribute()) return account === DEFAULT_ACCOUNT ? {} : null;
+  if (account === DEFAULT_ACCOUNT) {
+    return { $or: [{ mux_account: { $null: true } }, { mux_account: { $eq: DEFAULT_ACCOUNT } }] };
+  }
+  return { mux_account: { $eq: account } };
+};
+const accountRowData = (account) => account !== DEFAULT_ACCOUNT && hasAccountAttribute() ? { mux_account: account } : {};
+const webhookSecretsByAccount = (config2) => {
+  const entries = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (secret, account) => {
+    if (seen.has(secret)) return;
+    seen.add(secret);
+    entries.push({ secret, account });
+  };
+  if (isPlainObject$1(config2.accounts)) {
+    for (const [key, entry] of Object.entries(config2.accounts)) {
+      if (!isValidAccountKey(key) || key === DEFAULT_ACCOUNT || !isPlainObject$1(entry)) continue;
+      for (const secret of parseSigningSecrets(entry.webhookSigningSecret)) add(secret, key);
+    }
+  }
+  for (const secret of parseSigningSecrets(config2.webhookSigningSecret)) add(secret, DEFAULT_ACCOUNT);
+  return entries;
+};
+const validateAccountsConfig = (config2) => {
+  if (config2.resolveAccount !== void 0 && config2.resolveAccount !== null && typeof config2.resolveAccount !== "function") {
+    throw new Error("mux-video-uploader: resolveAccount must be an async function (key) => credentials | null");
+  }
+  if (config2.accounts === void 0 || config2.accounts === null) return;
+  if (!isPlainObject$1(config2.accounts)) {
+    throw new Error("mux-video-uploader: accounts must be an object { KEY: { accessTokenId, secretKey, … } }");
+  }
+  const problems = [];
+  for (const [key, entry] of Object.entries(config2.accounts)) {
+    if (key === DEFAULT_ACCOUNT) {
+      problems.push("accounts.DEFAULT (DEFAULT is configured by the top-level fields)");
+      continue;
+    }
+    if (!isValidAccountKey(key)) {
+      problems.push(`accounts key "${String(key).slice(0, 80)}" (expected ${ACCOUNT_KEY_PATTERN})`);
+      continue;
+    }
+    if (!isPlainObject$1(entry)) {
+      problems.push(`accounts.${key} (not an object)`);
+      continue;
+    }
+    const missing = ["accessTokenId", "secretKey"].filter(
+      (field) => typeof entry[field] !== "string" || entry[field] === ""
+    );
+    if (missing.length > 0) problems.push(`accounts.${key}: ${missing.join(", ")}`);
+  }
+  if (problems.length > 0) {
+    throw new Error(`mux-video-uploader: invalid accounts config — ${problems.join("; ")}`);
+  }
+};
 const config = {
   default: {
     accessTokenId: "",
@@ -107,7 +274,11 @@ const config = {
     playbackSigningSecret: "",
     uploadCorsOrigins: "",
     publicReadsRequireVerified: true,
-    textTrackSigningSecret: ""
+    textTrackSigningSecret: "",
+    // Several Mux accounts (v3.6.0): further accounts by key; DEFAULT is the fields above
+    accounts: {},
+    // Optional async (key) => credentials | null, asked before `accounts` (e.g. creator-owned accounts)
+    resolveAccount: void 0
   },
   validator(config2) {
     const missingConfigs = [];
@@ -122,6 +293,7 @@ const config = {
         `Please remember to set up the file based config for your plugin.  Refer to the "Configuration" of the README for this plugin for additional details.  Configs missing: ${missingConfigs.join(", ")}`
       );
     }
+    validateAccountsConfig(config2);
   }
 };
 const muxAsset$1 = {
@@ -253,7 +425,6 @@ const contentTypes = {
   "mux-asset": { schema: muxAsset$1 },
   "mux-text-track": { schema: muxTextTrack }
 };
-const getConfig = async () => await strapi.config.get(`plugin::${PLUGIN_NAME}`);
 const getService = (name) => {
   return strapi.plugin(PLUGIN_NAME).service(name);
 };
@@ -467,14 +638,31 @@ const callMux = async (call) => {
   try {
     return await call();
   } catch (error) {
-    if (error instanceof utils.errors.ApplicationError) throw error;
+    if (error instanceof utils.errors.ApplicationError || error instanceof AccountNotConfiguredError) throw error;
     throw new MuxUploadError(error);
+  }
+};
+const MUX_ACCOUNT_NOT_CONFIGURED_BODY = {
+  data: null,
+  error: {
+    status: 503,
+    name: "ServiceUnavailableError",
+    message: "Video upload service unavailable",
+    details: { code: "mux_account_not_configured" }
   }
 };
 const withUploadErrors = (name, handler) => withSafeErrors(name, async (ctx) => {
   try {
     return await handler(ctx);
   } catch (error) {
+    if (error instanceof AccountNotConfiguredError) {
+      strapi.log.error(
+        `[mux-video-uploader] ${name}: account ${error.account ?? "(invalid)"} is not configured — answering 503`
+      );
+      ctx.status = 503;
+      ctx.body = MUX_ACCOUNT_NOT_CONFIGURED_BODY;
+      return void 0;
+    }
     if (!(error instanceof MuxUploadError)) throw error;
     const cause = error.cause;
     const status = cause?.status ?? cause?.statusCode ?? "none";
@@ -486,9 +674,15 @@ const withUploadErrors = (name, handler) => withSafeErrors(name, async (ctx) => 
     return void 0;
   }
 });
-const resolveMuxAsset = async (filters) => {
+const resolveMuxAsset = async (filters, account) => {
+  let scoped = filters;
+  if (account !== void 0) {
+    const scope = accountFilter(account);
+    if (scope === null) throw new Error("Unable to resolve mux-asset");
+    if (Object.keys(scope).length > 0) scoped = { $and: [filters, scope] };
+  }
   const muxAssets = await strapi.db.query(ASSET_MODEL).findMany({
-    filters
+    filters: scoped
   });
   const asset = muxAssets ? Array.isArray(muxAssets) ? muxAssets[0] : muxAssets : void 0;
   if (!asset) throw new Error("Unable to resolve mux-asset");
@@ -678,9 +872,10 @@ function getMuxTextTrackUrl({
 async function updateTextTracks(muxAsset2, newTracks) {
   if (!newTracks || !muxAsset2.asset_id || !muxAsset2.playback_id) return void 0;
   const { asset_id, playback_id } = muxAsset2;
+  const account = accountOfAsset(muxAsset2);
   const { token } = await (async () => {
     if (!muxAsset2.signed) return { token: void 0 };
-    return getService("mux").signPlaybackId(playback_id, "video");
+    return getService("mux").signPlaybackId(playback_id, "video", account);
   })();
   const existingTracks = muxAsset2.asset_data?.tracks || [];
   const removedTracks = existingTracks.filter(
@@ -751,10 +946,11 @@ async function updateTextTracks(muxAsset2, newTracks) {
   })();
   await (async () => {
     try {
-      await getService("mux").deleteAssetTextTracks(asset_id, [
-        ...removedTracks.flatMap((t) => t.id || []),
-        ...updatedTracks.flatMap((t) => t.prevId || [])
-      ]);
+      await getService("mux").deleteAssetTextTracks(
+        asset_id,
+        [...removedTracks.flatMap((t) => t.id || []), ...updatedTracks.flatMap((t) => t.prevId || [])],
+        account
+      );
     } catch (error) {
       console.error("\n\n[updateTextTracks / deleteAssetTextTracks]", error);
       throw new Error("Unable to delete text tracks in Mux");
@@ -762,7 +958,11 @@ async function updateTextTracks(muxAsset2, newTracks) {
   })();
   await (async () => {
     try {
-      await getService("mux").createAssetTextTracks(asset_id, newStoredForDownload.map(storedTextTrackToMuxTrack));
+      await getService("mux").createAssetTextTracks(
+        asset_id,
+        newStoredForDownload.map(storedTextTrackToMuxTrack),
+        account
+      );
     } catch (error) {
       console.error("\n\n[updateTextTracks / createAssetTextTracks]", error);
       throw new Error("Unable to create text tracks in Mux");
@@ -1185,65 +1385,12 @@ const isValidTextTrackSignature = (key, id, expires, signature, nowMs = Date.now
   const given = Buffer.from(signature, "hex");
   return expected.length === given.length && crypto.timingSafeEqual(expected, given);
 };
-const DEFAULT_TOLERANCE_SECONDS = 300;
-const parseSigningSecrets = (value) => typeof value === "string" ? value.split(",").map((secret) => secret.trim()).filter(Boolean) : [];
-const toRawBodyString = (raw) => {
-  if (typeof raw === "string") return raw;
-  if (Buffer.isBuffer(raw)) return raw.toString("utf8");
-  return null;
-};
-const parseSignatureHeader = (header) => {
-  const raw = Array.isArray(header) ? header.length === 1 ? header[0] : null : header;
-  if (typeof raw !== "string" || raw === "") return null;
-  let timestamp = null;
-  const signatures = [];
-  for (const part of raw.split(",")) {
-    const separator = part.indexOf("=");
-    if (separator === -1) continue;
-    const key = part.slice(0, separator).trim();
-    const value = part.slice(separator + 1).trim();
-    if (key === "t" && /^\d{1,12}$/.test(value)) timestamp = Number(value);
-    if (key === "v1" && /^[a-f0-9]{64}$/i.test(value)) signatures.push(value.toLowerCase());
-  }
-  if (timestamp === null || signatures.length === 0) return null;
-  return { timestamp, signatures };
-};
-const computeSignature = (secret, timestamp, rawBody) => crypto__default.default.createHmac("sha256", secret).update(`${timestamp}.${rawBody}`, "utf8").digest("hex");
-const safeEqualHex = (left, right) => {
-  const a = Buffer.from(left, "hex");
-  const b = Buffer.from(right, "hex");
-  return a.length === b.length && crypto__default.default.timingSafeEqual(a, b);
-};
-const verifyMuxWebhookSignature = ({
-  rawBody,
-  header,
-  secrets,
-  nowSeconds = Math.floor(Date.now() / 1e3),
-  toleranceSeconds = DEFAULT_TOLERANCE_SECONDS
-}) => {
-  if (secrets.length === 0) return { valid: false, reason: "missing_secret" };
-  if (header === void 0 || header === null || header === "") return { valid: false, reason: "missing_header" };
-  const parsed = parseSignatureHeader(header);
-  if (!parsed) return { valid: false, reason: "malformed_header" };
-  if (typeof rawBody !== "string" || rawBody === "") return { valid: false, reason: "missing_raw_body" };
-  if (Math.abs(nowSeconds - parsed.timestamp) > toleranceSeconds) {
-    return { valid: false, reason: "timestamp_out_of_tolerance" };
-  }
-  let matched = false;
-  for (const secret of secrets) {
-    const expected = computeSignature(secret, parsed.timestamp, rawBody);
-    for (const signature of parsed.signatures) {
-      if (safeEqualHex(expected, signature)) matched = true;
-    }
-  }
-  return matched ? { valid: true } : { valid: false, reason: "signature_mismatch" };
-};
-const processWebhookEvent = async (webhookEvent) => {
+const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
   const { type, data } = webhookEvent;
   switch (type) {
     case "video.upload.asset_created": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ upload_id: data.id });
+        const muxAsset2 = await resolveMuxAsset({ upload_id: data.id }, account);
         return [
           muxAsset2.id,
           {
@@ -1257,7 +1404,7 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.ready": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset2.id,
           {
@@ -1277,7 +1424,7 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.updated": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset2.id,
           {
@@ -1293,7 +1440,7 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.static_renditions.ready": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset2.id,
           {
@@ -1309,8 +1456,8 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.static_rendition.ready": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id });
-        const completeAssetData = await getService("mux").getAssetById(data.asset_id);
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id }, account);
+        const completeAssetData = await getService("mux").getAssetById(data.asset_id, account);
         return [
           muxAsset2.id,
           {
@@ -1328,8 +1475,8 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.static_rendition.created": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id });
-        const completeAssetData = await getService("mux").getAssetById(data.asset_id);
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id }, account);
+        const completeAssetData = await getService("mux").getAssetById(data.asset_id, account);
         return [
           muxAsset2.id,
           {
@@ -1347,8 +1494,8 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.static_rendition.errored": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id });
-        const completeAssetData = await getService("mux").getAssetById(data.asset_id);
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id }, account);
+        const completeAssetData = await getService("mux").getAssetById(data.asset_id, account);
         return [
           muxAsset2.id,
           {
@@ -1366,8 +1513,8 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.static_rendition.skipped": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id });
-        const completeAssetData = await getService("mux").getAssetById(data.asset_id);
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id }, account);
+        const completeAssetData = await getService("mux").getAssetById(data.asset_id, account);
         return [
           muxAsset2.id,
           {
@@ -1385,8 +1532,8 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.static_rendition.deleted": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id });
-        const completeAssetData = await getService("mux").getAssetById(data.asset_id);
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id }, account);
+        const completeAssetData = await getService("mux").getAssetById(data.asset_id, account);
         return [
           muxAsset2.id,
           {
@@ -1404,7 +1551,7 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.upload.errored": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ upload_id: data.id });
+        const muxAsset2 = await resolveMuxAsset({ upload_id: data.id }, account);
         return [
           muxAsset2.id,
           {
@@ -1420,7 +1567,7 @@ const processWebhookEvent = async (webhookEvent) => {
     }
     case "video.asset.errored": {
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset2.id,
           {
@@ -1437,15 +1584,15 @@ const processWebhookEvent = async (webhookEvent) => {
     case "video.asset.track.ready": {
       await deleteConfirmedTextTrack(data);
       try {
-        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id });
-        const completeAssetData = await getService("mux").getAssetById(data.asset_id);
+        const muxAsset2 = await resolveMuxAsset({ asset_id: data.asset_id }, account);
+        const completeAssetData = await getService("mux").getAssetById(data.asset_id, account);
         if (completeAssetData.tracks) {
           const newTextTracks = completeAssetData.tracks.filter(
             (track) => track.type === "text" && track.text_type === "subtitles" && track.status === "ready" && track.text_source === "generated_vod"
           );
           if (newTextTracks.length > 0) {
             try {
-              const signedToken = muxAsset2.signed ? (await getService("mux").signPlaybackId(muxAsset2.playback_id, "video")).token : void 0;
+              const signedToken = muxAsset2.signed ? (await getService("mux").signPlaybackId(muxAsset2.playback_id, "video", account)).token : void 0;
               const tracksToStore = await Promise.all(
                 newTextTracks.map(async (track) => {
                   try {
@@ -1532,7 +1679,13 @@ async function parseUploadRequest(ctx) {
     params
   };
 }
+const resolveUploadAccount = async (ctx) => {
+  const requested = ctx.state?.muxAccount;
+  const account = await getAccount(requested === void 0 ? null : requested, await getConfig());
+  return account.key;
+};
 const postDirectUpload = async (ctx) => {
+  const account = await resolveUploadAccount(ctx);
   const { config: config2, storedTextTracks, params } = await parseUploadRequest(ctx);
   const pluginConfig = await getConfig();
   const corsOrigin = resolveUploadCorsOrigin(
@@ -1555,30 +1708,34 @@ const postDirectUpload = async (ctx) => {
     () => getService("mux").getDirectUploadUrl({
       config: config2,
       storedTextTracks,
-      corsOrigin
+      corsOrigin,
+      account
     })
   );
   const data = {
     title: resolveAssetTitle(params.body?.title),
     upload_id: result.id,
-    ...config2
+    ...config2,
+    ...accountRowData(account)
   };
   await strapi.documents(ASSET_MODEL).create({ data });
   ctx.send(result);
 };
 const postRemoteUpload = async (ctx) => {
+  const account = await resolveUploadAccount(ctx);
   const { config: config2, storedTextTracks, params } = await parseUploadRequest(ctx);
   if (params.body?.upload_type !== "url" || !params.body.url) {
     ctx.badRequest("ValidationError", { errors: { url: ["url cannot be empty"] } });
     return;
   }
   const { url } = params.body;
-  const result = await callMux(() => getService("mux").createRemoteAsset({ config: config2, storedTextTracks, url }));
+  const result = await callMux(() => getService("mux").createRemoteAsset({ config: config2, storedTextTracks, url, account }));
   const data = {
     asset_id: result.id,
     title: resolveAssetTitle(params.body?.title),
     url,
-    ...config2
+    ...config2,
+    ...accountRowData(account)
   };
   await strapi.documents(ASSET_MODEL).create({ data });
   ctx.send(result);
@@ -1596,6 +1753,7 @@ const deleteMuxAsset = async (ctx) => {
     return;
   }
   const { asset_id, upload_id } = muxAsset2;
+  const account = accountOfAsset(muxAsset2);
   const deleteRes = await queryAsset(ASSET_MODEL, params.documentId, "delete");
   if (!deleteRes) {
     ctx.send({ success: false });
@@ -1604,8 +1762,8 @@ const deleteMuxAsset = async (ctx) => {
   const result = { success: true, deletedOnMux: false };
   if (query.delete_on_mux) {
     try {
-      const assetId = asset_id !== "" ? asset_id : (await getService("mux").getAssetByUploadId(upload_id)).id;
-      const deletedOnMux = await getService("mux").deleteAsset(assetId);
+      const assetId = asset_id !== "" ? asset_id : (await getService("mux").getAssetByUploadId(upload_id, account)).id;
+      const deletedOnMux = await getService("mux").deleteAsset(assetId, account);
       result.deletedOnMux = deletedOnMux;
     } catch (err) {
     }
@@ -1614,17 +1772,40 @@ const deleteMuxAsset = async (ctx) => {
 };
 const UNPARSED_BODY = Symbol.for("unparsedBody");
 const WEBHOOK_CONFIG_FAILURES = ["missing_secret", "missing_raw_body"];
+const webhookSecretsForPath = async (requested, config2) => {
+  if (requested === void 0) return webhookSecretsByAccount(config2);
+  let account;
+  try {
+    account = await getAccount(requested, config2);
+  } catch (error) {
+    if (error instanceof AccountNotConfiguredError) return null;
+    throw error;
+  }
+  if (account.key === DEFAULT_ACCOUNT) {
+    return webhookSecretsByAccount(config2).filter((entry) => entry.account === DEFAULT_ACCOUNT);
+  }
+  return parseSigningSecrets(account.webhookSigningSecret).map((secret) => ({ secret, account: account.key }));
+};
 const muxWebhookHandler = async (ctx) => {
   const body = ctx.request.body;
   const config2 = await getConfig();
   const mode = config2.webhookSignatureMode === "warn" ? "warn" : "enforce";
+  const requested = ctx.params?.account;
+  const candidates = await webhookSecretsForPath(requested, config2);
+  if (candidates === null) {
+    strapi.log.warn("mux-video-uploader: webhook for an unknown Mux account refused (404)");
+    ctx.status = 404;
+    ctx.body = { error: "unknown_mux_account" };
+    return;
+  }
   const verification = verifyMuxWebhookSignature({
     rawBody: toRawBodyString(body?.[UNPARSED_BODY]),
     header: ctx.request.headers["mux-signature"],
-    secrets: parseSigningSecrets(config2.webhookSigningSecret)
+    secrets: candidates.map((entry) => entry.secret)
   });
   if (verification.valid === false) {
-    const message = `mux-video-uploader: webhook signature check failed (${verification.reason}), mode=${mode}`;
+    const where = requested === void 0 ? "" : ` (account ${requested})`;
+    const message = `mux-video-uploader: webhook signature check failed (${verification.reason}), mode=${mode}${where}`;
     if (WEBHOOK_CONFIG_FAILURES.includes(verification.reason)) {
       strapi.log.error(message);
     } else {
@@ -1636,8 +1817,9 @@ const muxWebhookHandler = async (ctx) => {
       return;
     }
   }
+  const account = requested !== void 0 ? candidates[0]?.account ?? String(requested) : verification.valid ? candidates[verification.matchedIndex].account : DEFAULT_ACCOUNT;
   try {
-    const outcome = await processWebhookEvent(body);
+    const outcome = await processWebhookEvent(body, account);
     if (outcome === void 0) {
       ctx.send("ignored");
     } else {
@@ -1652,6 +1834,7 @@ const muxWebhookHandler = async (ctx) => {
   }
 };
 muxWebhookHandler.signatureVerified = true;
+muxWebhookHandler.accountsScoped = true;
 const SIGNABLE_TYPES = ["video", "thumbnail", "storyboard", "animated"];
 const GATED_TYPES = ["video", "storyboard"];
 const resolveOwningContent = async (assetDocumentId, relations, status) => {
@@ -1718,7 +1901,21 @@ const signMuxPlaybackId = async (ctx) => {
       }
     }
   }
-  const result = await getService("mux").signPlaybackId(playbackId, type);
+  let result;
+  try {
+    result = await getService("mux").signPlaybackId(playbackId, type, accountOfAsset(asset));
+  } catch (error) {
+    if (!(error instanceof AccountNotConfiguredError)) throw error;
+    strapi.log.error(
+      `mux-video-uploader: cannot sign playback id — account ${error.account ?? "(invalid)"} is not configured`
+    );
+    ctx.status = 503;
+    ctx.body = {
+      data: null,
+      error: { status: 503, name: "ServiceUnavailableError", message: "mux_account_not_configured" }
+    };
+    return;
+  }
   ctx.send(result);
 };
 signMuxPlaybackId.entitlementGated = true;
@@ -1804,6 +2001,16 @@ const routes$2 = [
   {
     method: "POST",
     path: "/mux-video-uploader/webhook-handler",
+    handler: "mux.muxWebhookHandler",
+    config: {
+      auth: false,
+      prefix: false
+    }
+  },
+  // v3.6.0: one endpoint per Mux account; verified with that account's secret only
+  {
+    method: "POST",
+    path: "/mux-video-uploader/webhook-handler/:account",
     handler: "mux.muxWebhookHandler",
     config: {
       auth: false,
@@ -2127,42 +2334,51 @@ const routes = {
     routes: routes$1
   }
 };
-const version = "3.5.1";
+const version = "3.6.0";
 const pluginPkg = {
   version
 };
-const getMuxClient = async () => {
-  const { accessTokenId, secretKey } = await getConfig();
-  return new Mux__default.default({
-    tokenId: accessTokenId,
-    tokenSecret: secretKey,
+const clients = /* @__PURE__ */ new Map();
+const getMuxClient = async (key) => {
+  const account = await getAccount(key, await getConfig());
+  const cached = clients.get(account.key);
+  if (cached && cached.tokenId === account.accessTokenId && cached.tokenSecret === account.secretKey) {
+    return cached.client;
+  }
+  const client = new Mux__default.default({
+    tokenId: account.accessTokenId,
+    tokenSecret: account.secretKey,
     defaultHeaders: {
       "x-source-platform": `Strapi CMS | ${pluginPkg.version}`
     }
   });
+  clients.set(account.key, { tokenId: account.accessTokenId, tokenSecret: account.secretKey, client });
+  return client;
 };
 const muxService = () => ({
+  accountsScoped: true,
   async signTextTrack(id) {
     return signTextTrack(resolveTextTrackKey(await getConfig()), id);
   },
-  async getAssetById(assetId) {
-    const { video } = await getMuxClient();
+  async getAssetById(assetId, account) {
+    const { video } = await getMuxClient(account);
     return await video.assets.retrieve(assetId);
   },
-  async getAssetByUploadId(uploadId) {
-    const { video } = await getMuxClient();
+  async getAssetByUploadId(uploadId, account) {
+    const { video } = await getMuxClient(account);
     const assets = await video.assets.list({ upload_id: uploadId });
     return assets.data[0];
   },
   async getDirectUploadUrl({
     config: config2,
     storedTextTracks = [],
-    corsOrigin
+    corsOrigin,
+    account
   }) {
     if (!corsOrigin || corsOrigin === "*") {
       throw new Error("getDirectUploadUrl: corsOrigin must be an explicit origin");
     }
-    const { video } = await getMuxClient();
+    const { video } = await getMuxClient(account);
     const newAssetSettings = {
       inputs: uploadConfigToNewAssetInput(config2, storedTextTracks) || [],
       playback_policy: [config2.signed ? "signed" : "public"],
@@ -2183,9 +2399,10 @@ const muxService = () => ({
   async createRemoteAsset({
     url,
     config: config2,
-    storedTextTracks
+    storedTextTracks,
+    account
   }) {
-    const { video } = await getMuxClient();
+    const { video } = await getMuxClient(account);
     const assetParams = {
       inputs: uploadConfigToNewAssetInput(config2, storedTextTracks, url) || [],
       playback_policy: [config2.signed ? "signed" : "public"],
@@ -2200,14 +2417,15 @@ const muxService = () => ({
     }
     return video.assets.create(assetParams);
   },
-  async deleteAsset(assetId) {
-    const { video } = await getMuxClient();
+  async deleteAsset(assetId, account) {
+    const { video } = await getMuxClient(account);
     await video.assets.delete(assetId);
     return true;
   },
-  async signPlaybackId(playbackId, type) {
-    const { jwt } = await getMuxClient();
-    const { playbackSigningSecret, playbackSigningId } = await getConfig();
+  // Signs with the signing key of the asset's account: a token of one Mux environment is not valid in another
+  async signPlaybackId(playbackId, type, account) {
+    const { jwt } = await getMuxClient(account);
+    const { playbackSigningSecret, playbackSigningId } = await getAccount(account, await getConfig());
     let baseOptions = {
       keyId: playbackSigningId,
       keySecret: playbackSigningSecret,
@@ -2224,15 +2442,16 @@ const muxService = () => ({
     });
     return { token };
   },
-  async createAssetTextTracks(assetId, tracks) {
-    const { video } = await getMuxClient();
+  async createAssetTextTracks(assetId, tracks, account) {
+    const { video } = await getMuxClient(account);
     return await Promise.all(tracks.map((track) => video.assets.createTrack(assetId, track)));
   },
-  async deleteAssetTextTracks(assetId, trackIds) {
-    const { video } = await getMuxClient();
+  async deleteAssetTextTracks(assetId, trackIds, account) {
+    const { video } = await getMuxClient(account);
     return await Promise.all(trackIds.map((id) => video.assets.deleteTrack(assetId, id)));
   }
 });
+muxService.accountsScoped = true;
 const services = {
   mux: muxService
 };

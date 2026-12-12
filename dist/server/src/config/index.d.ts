@@ -10,6 +10,8 @@ declare const _default: {
         uploadCorsOrigins: string;
         publicReadsRequireVerified: boolean;
         textTrackSigningSecret: string;
+        accounts: {};
+        resolveAccount: any;
     };
     validator(config: Config): void;
 };

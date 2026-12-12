@@ -2,6 +2,7 @@ export declare const DEFAULT_TOLERANCE_SECONDS = 300;
 export type WebhookSignatureFailure = 'missing_secret' | 'missing_header' | 'malformed_header' | 'missing_raw_body' | 'timestamp_out_of_tolerance' | 'signature_mismatch';
 export type WebhookSignatureResult = {
     valid: true;
+    matchedIndex: number;
 } | {
     valid: false;
     reason: WebhookSignatureFailure;

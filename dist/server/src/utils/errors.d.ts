@@ -39,4 +39,15 @@ export declare class MuxUploadError extends Error {
     constructor(cause: unknown);
 }
 export declare const callMux: <T>(call: () => Promise<T>) => Promise<T>;
+export declare const MUX_ACCOUNT_NOT_CONFIGURED_BODY: {
+    data: any;
+    error: {
+        status: number;
+        name: string;
+        message: string;
+        details: {
+            code: string;
+        };
+    };
+};
 export declare const withUploadErrors: (name: string, handler: (ctx: Context) => Promise<unknown>) => (ctx: Context) => Promise<unknown>;

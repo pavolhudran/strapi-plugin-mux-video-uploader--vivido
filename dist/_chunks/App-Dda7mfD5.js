@@ -8,11 +8,12 @@ const React = require("react");
 const reactIntl = require("react-intl");
 const styled = require("styled-components");
 const icons = require("@strapi/icons");
-const index = require("./index-KVba3A2m.js");
+const index = require("./index-F8hKCuzx.js");
 const luxon = require("luxon");
 const upchunk = require("@mux/upchunk");
 const formik = require("formik");
 const zod = require("zod");
+require("node:crypto");
 const LanguagesList = require("iso-639-1");
 const copy = require("copy-to-clipboard");
 const MuxPlayer = require("@mux/mux-player-react");
@@ -1128,7 +1129,7 @@ const Header = (props) => {
     /* @__PURE__ */ jsxRuntime.jsx(ModalNewUpload, { isOpen: isNewUploadOpen, onToggle: handleOnNewUploadClose })
   ] });
 };
-const version = "3.5.1";
+const version = "3.6.0";
 const pluginPkg = {
   version
 };

@@ -6,11 +6,12 @@ import React from "react";
 import { useIntl } from "react-intl";
 import styled from "styled-components";
 import { WarningCircle, Lock, Earth, Plus, Download, Trash, Pencil, Duplicate } from "@strapi/icons";
-import { P as PLUGIN_ID, g as getTranslation, p as pluginPermissions } from "./index-4kUCgXuW.mjs";
+import { P as PLUGIN_ID, g as getTranslation, p as pluginPermissions } from "./index-BRbSzryQ.mjs";
 import { Duration } from "luxon";
 import { createUpload } from "@mux/upchunk";
 import { useFormik } from "formik";
 import { z } from "zod";
+import "node:crypto";
 import LanguagesList from "iso-639-1";
 import copy from "copy-to-clipboard";
 import MuxPlayer from "@mux/mux-player-react";
@@ -1120,7 +1121,7 @@ const Header = (props) => {
     /* @__PURE__ */ jsx(ModalNewUpload, { isOpen: isNewUploadOpen, onToggle: handleOnNewUploadClose })
   ] });
 };
-const version = "3.5.1";
+const version = "3.6.0";
 const pluginPkg = {
   version
 };

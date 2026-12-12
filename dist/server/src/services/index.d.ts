@@ -1,12 +1,13 @@
 declare const _default: {
     mux: () => {
+        accountsScoped: true;
         signTextTrack(id: string | number): Promise<{
             expires: number;
             signature: string;
         }>;
-        getAssetById(assetId: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
-        getAssetByUploadId(uploadId: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
-        getDirectUploadUrl({ config, storedTextTracks, corsOrigin, }: {
+        getAssetById(assetId: string, account?: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
+        getAssetByUploadId(uploadId: string, account?: string): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
+        getDirectUploadUrl({ config, storedTextTracks, corsOrigin, account, }: {
             config: {
                 mp4_support?: "none" | "standard";
                 static_renditions?: {
@@ -35,8 +36,9 @@ declare const _default: {
             };
             storedTextTracks: import("../../../types/shared-types").StoredTextTrack[];
             corsOrigin: string;
+            account?: string;
         }): Promise<import("@mux/mux-node/resources/video/uploads").Upload>;
-        createRemoteAsset({ url, config, storedTextTracks, }: {
+        createRemoteAsset({ url, config, storedTextTracks, account, }: {
             url: string;
             storedTextTracks: import("../../../types/shared-types").StoredTextTrack[];
             config: {
@@ -65,13 +67,14 @@ declare const _default: {
                 }[];
                 upload_type?: "file" | "url";
             };
+            account?: string;
         }): Promise<import("@mux/mux-node/resources/video/assets").Asset>;
-        deleteAsset(assetId: string): Promise<boolean>;
-        signPlaybackId(playbackId: string, type: string): Promise<{
+        deleteAsset(assetId: string, account?: string): Promise<boolean>;
+        signPlaybackId(playbackId: string, type: string, account?: string): Promise<{
             token: string & Partial<Record<import("@mux/mux-node/util/jwt-types").TypeTokenValues, string>>;
         }>;
-        createAssetTextTracks(assetId: string, tracks: import("@mux/mux-node/resources/video/assets").AssetCreateTrackParams[]): Promise<import("@mux/mux-node/resources/video/assets").Track[]>;
-        deleteAssetTextTracks(assetId: string, trackIds: string[]): Promise<void[]>;
+        createAssetTextTracks(assetId: string, tracks: import("@mux/mux-node/resources/video/assets").AssetCreateTrackParams[], account?: string): Promise<import("@mux/mux-node/resources/video/assets").Track[]>;
+        deleteAssetTextTracks(assetId: string, trackIds: string[], account?: string): Promise<void[]>;
     };
 };
 export default _default;

@@ -1,5 +1,10 @@
 import { MuxAsset } from '../content-types/mux-asset/types';
-export declare const resolveMuxAsset: (filters: MuxAssetFilter) => Promise<MuxAsset>;
+/**
+ * The first asset row matching `filters`. With `account` (v3.6.0, webhooks) only rows of that account
+ * are considered: DEFAULT also matches rows without a key; on a host without the `mux_account`
+ * attribute another account matches nothing. A row of another account is never returned.
+ */
+export declare const resolveMuxAsset: (filters: MuxAssetFilter, account?: string) => Promise<MuxAsset>;
 export interface MuxAssetFilter {
     upload_id?: string;
     asset_id?: string;
