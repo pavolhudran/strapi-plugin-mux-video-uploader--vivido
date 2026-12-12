@@ -11,6 +11,7 @@ import {
   proxyMuxImage,
 } from '../utils/image-proxy';
 import { resolveAssetTitle } from '../utils/asset-write';
+import { AccountNotConfiguredError, accountOfAsset, accountRowData, getAccount } from '../utils/accounts';
 import { parseRequest } from '../utils/parse-json-body';
 import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
@@ -99,7 +100,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id);
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
         return [
           muxAsset.id,
           {
@@ -120,7 +121,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id);
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
         return [
           muxAsset.id,
           {
@@ -141,7 +142,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id);
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
         return [
           muxAsset.id,
           {
@@ -162,7 +163,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id);
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
         return [
           muxAsset.id,
           {
@@ -183,7 +184,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id);
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
         return [
           muxAsset.id,
           {
@@ -238,7 +239,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
       try {
         const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
         // Fetch the complete asset data from Mux API to get updated tracks
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id);
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
 
         // Create text track records for generated tracks (auto-captions)
         if (completeAssetData.tracks) {
@@ -254,7 +255,8 @@ const processWebhookEvent = async (webhookEvent: any) => {
             try {
               // Get signed token if asset is signed
               const signedToken = muxAsset.signed
-                ? (await getService('mux').signPlaybackId(muxAsset.playback_id, 'video')).token
+                ? (await getService('mux').signPlaybackId(muxAsset.playback_id, 'video', accountOfAsset(muxAsset)))
+                    .token
                 : undefined;
 
               // Fetch track content from Mux and convert to ParsedCustomTextTrack format
@@ -395,7 +397,16 @@ async function parseUploadRequest(ctx: Context) {
   };
 }
 
+// The account of a new upload: set by the host app (e.g. from the uploader's profile) before the handler
+// runs; admin-panel uploads and hosts that set nothing use DEFAULT. Checked before anything is stored.
+const resolveUploadAccount = async (ctx: Context): Promise<string> => {
+  const requested = (ctx.state as any)?.muxAccount;
+  const account = await getAccount(requested === undefined ? null : requested, await Config.getConfig());
+  return account.key;
+};
+
 const postDirectUpload = async (ctx: Context) => {
+  const account = await resolveUploadAccount(ctx);
   const { config, storedTextTracks, params } = await parseUploadRequest(ctx);
 
   const pluginConfig = await Config.getConfig();
@@ -422,6 +433,7 @@ const postDirectUpload = async (ctx: Context) => {
       config,
       storedTextTracks,
       corsOrigin,
+      account,
     })
   );
 
@@ -429,6 +441,7 @@ const postDirectUpload = async (ctx: Context) => {
     title: resolveAssetTitle(params.body?.title),
     upload_id: result.id,
     ...config,
+    ...accountRowData(account),
   };
 
   await strapi.documents(ASSET_MODEL).create({ data });
@@ -437,6 +450,7 @@ const postDirectUpload = async (ctx: Context) => {
 };
 
 const postRemoteUpload = async (ctx: Context) => {
+  const account = await resolveUploadAccount(ctx);
   const { config, storedTextTracks, params } = await parseUploadRequest(ctx);
 
   if (params.body?.upload_type !== 'url' || !params.body.url) {
@@ -447,13 +461,14 @@ const postRemoteUpload = async (ctx: Context) => {
   }
 
   const { url } = params.body;
-  const result = await callMux(() => getService('mux').createRemoteAsset({ config, storedTextTracks, url }));
+  const result = await callMux(() => getService('mux').createRemoteAsset({ config, storedTextTracks, url, account }));
 
   const data = {
     asset_id: result.id,
     title: resolveAssetTitle(params.body?.title),
     url,
     ...config,
+    ...accountRowData(account),
   };
 
   await strapi.documents(ASSET_MODEL).create({ data });
@@ -477,8 +492,9 @@ const deleteMuxAsset = async (ctx: Context) => {
     return;
   }
 
-  // Get asset_id and upload_id before deletion
+  // Get asset_id, upload_id and the account before deletion
   const { asset_id, upload_id } = muxAsset;
+  const account = accountOfAsset(muxAsset);
 
   // Delete mux-asset entry
   const deleteRes = await queryAsset(ASSET_MODEL, params.documentId, 'delete');
@@ -494,9 +510,9 @@ const deleteMuxAsset = async (ctx: Context) => {
       // Resolve the asset_id
       // - Use the asset_id that was available on the deleted mux-asset entry
       // - Else, resolve it from Mux using the upload_id
-      const assetId = asset_id !== '' ? asset_id : (await getService('mux').getAssetByUploadId(upload_id)).id;
+      const assetId = asset_id !== '' ? asset_id : (await getService('mux').getAssetByUploadId(upload_id, account)).id;
 
-      const deletedOnMux = await getService('mux').deleteAsset(assetId);
+      const deletedOnMux = await getService('mux').deleteAsset(assetId, account);
 
       result.deletedOnMux = deletedOnMux;
     } catch (err) {}
@@ -658,7 +674,22 @@ const signMuxPlaybackId = async (ctx: Context) => {
     }
   }
 
-  const result = await getService('mux').signPlaybackId(playbackId, type);
+  // Signed with the signing key of the asset's account; an account configured nowhere signs nothing
+  let result;
+  try {
+    result = await getService('mux').signPlaybackId(playbackId, type, accountOfAsset(asset));
+  } catch (error) {
+    if (!(error instanceof AccountNotConfiguredError)) throw error;
+    strapi.log.error(
+      `mux-video-uploader: cannot sign playback id — account ${error.account ?? '(invalid)'} is not configured`
+    );
+    ctx.status = 503;
+    ctx.body = {
+      data: null,
+      error: { status: 503, name: 'ServiceUnavailableError', message: 'mux_account_not_configured' },
+    };
+    return;
+  }
 
   ctx.send(result);
 };

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getService } from '.';
 import { ParsedCustomTextTrack, StoredTextTrack, TextTrackFile } from '../../../types/shared-types';
 import { MuxAsset, MuxAssetUpdate } from '../content-types/mux-asset/types';
+import { accountOfAsset } from './accounts';
 import { TEXT_TRACK_MODEL, TEXT_TRACK_PASSTHROUGH_PREFIX } from './types';
 
 const pluginId = 'mux-video-uploader';
@@ -66,11 +67,13 @@ export async function updateTextTracks(
   if (!newTracks || !muxAsset.asset_id || !muxAsset.playback_id) return undefined;
 
   const { asset_id, playback_id } = muxAsset;
+  // Every Mux call below goes to the account the asset lives in
+  const account = accountOfAsset(muxAsset);
 
   const { token } = await (async () => {
     if (!muxAsset.signed) return { token: undefined };
 
-    return getService('mux').signPlaybackId(playback_id, 'video');
+    return getService('mux').signPlaybackId(playback_id, 'video', account);
   })();
 
   /**
@@ -184,10 +187,11 @@ export async function updateTextTracks(
    */
   await (async () => {
     try {
-      await getService('mux').deleteAssetTextTracks(asset_id, [
-        ...removedTracks.flatMap((t) => t.id || []),
-        ...updatedTracks.flatMap((t) => t.prevId || []),
-      ]);
+      await getService('mux').deleteAssetTextTracks(
+        asset_id,
+        [...removedTracks.flatMap((t) => t.id || []), ...updatedTracks.flatMap((t) => t.prevId || [])],
+        account
+      );
     } catch (error) {
       console.error('\n\n[updateTextTracks / deleteAssetTextTracks]', error);
       throw new Error('Unable to delete text tracks in Mux');
@@ -201,7 +205,11 @@ export async function updateTextTracks(
    */
   await (async () => {
     try {
-      await getService('mux').createAssetTextTracks(asset_id, newStoredForDownload.map(storedTextTrackToMuxTrack));
+      await getService('mux').createAssetTextTracks(
+        asset_id,
+        newStoredForDownload.map(storedTextTrackToMuxTrack),
+        account
+      );
     } catch (error) {
       console.error('\n\n[updateTextTracks / createAssetTextTracks]', error);
       throw new Error('Unable to create text tracks in Mux');

@@ -3,15 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   const create = vi.fn();
   const signTextTrack = vi.fn();
+  const signPlaybackId = vi.fn();
+  const deleteAssetTextTracks = vi.fn();
+  const createAssetTextTracks = vi.fn();
   (globalThis as any).strapi = {
     config: { server: { url: 'https://api.example.com' } },
     entityService: { create },
-    plugin: () => ({ service: () => ({ signTextTrack }) }),
+    plugin: () => ({
+      service: () => ({ signTextTrack, signPlaybackId, deleteAssetTextTracks, createAssetTextTracks }),
+    }),
   };
-  return { create, signTextTrack };
+  return { create, signTextTrack, signPlaybackId, deleteAssetTextTracks, createAssetTextTracks };
 });
 
-import { storeTextTracks, storedTextTrackToMuxTrack } from './text-tracks';
+import { storeTextTracks, storedTextTrackToMuxTrack, updateTextTracks } from './text-tracks';
 
 const TRACK = {
   name: 'English',
@@ -44,5 +49,35 @@ describe('text track URLs (D09-5)', () => {
   it('a track without a signature gets a URL without query (the handler answers 404 to it)', () => {
     const muxTrack = storedTextTrackToMuxTrack({ ...TRACK, id: 9 });
     expect(muxTrack.url).toBe('https://api.example.com/mux-video-uploader/mux-text-tracks/9');
+  });
+});
+
+describe('updateTextTracks calls Mux with the asset account (v3.6.0)', () => {
+  const asset = (extra: Record<string, unknown> = {}) =>
+    ({
+      id: 1,
+      asset_id: 'as-1',
+      playback_id: 'pb-1',
+      signed: true,
+      asset_data: { tracks: [{ id: 'old-track', type: 'text', text_type: 'subtitles' }] },
+      ...extra,
+    }) as any;
+
+  beforeEach(() => {
+    h.signPlaybackId.mockReset().mockResolvedValue({ token: 'tok' });
+    h.deleteAssetTextTracks.mockReset().mockResolvedValue([]);
+    h.createAssetTextTracks.mockReset().mockResolvedValue([]);
+  });
+
+  it('a row with mux_account → sign, delete and create in that account', async () => {
+    await updateTextTracks(asset({ mux_account: 'ERGOBODY' }), []);
+    expect(h.signPlaybackId).toHaveBeenCalledWith('pb-1', 'video', 'ERGOBODY');
+    expect(h.deleteAssetTextTracks).toHaveBeenCalledWith('as-1', ['old-track'], 'ERGOBODY');
+    expect(h.createAssetTextTracks).toHaveBeenCalledWith('as-1', [], 'ERGOBODY');
+  });
+
+  it('a row without mux_account → DEFAULT', async () => {
+    await updateTextTracks(asset(), []);
+    expect(h.deleteAssetTextTracks).toHaveBeenCalledWith('as-1', ['old-track'], 'DEFAULT');
   });
 });

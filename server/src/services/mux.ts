@@ -3,6 +3,7 @@ import Mux from '@mux/mux-node';
 import { ParsedUploadConfig, StoredTextTrack, uploadConfigToNewAssetInput } from '../../../types/shared-types';
 import pluginPkg from '../../../package.json';
 import { Config } from '../utils';
+import { getAccount } from '../utils/accounts';
 import { resolveTextTrackKey, signTextTrack } from '../utils/text-track-signature';
 
 export interface UploadRequestConfig {
@@ -23,31 +24,59 @@ export interface UploadRequestConfig {
   signed?: 'true' | 'false';
 }
 
-const getMuxClient = async () => {
-  const { accessTokenId, secretKey } = await Config.getConfig();
+interface CachedClient {
+  tokenId: string;
+  tokenSecret: string;
+  client: Mux;
+}
 
-  return new Mux({
-    tokenId: accessTokenId,
-    tokenSecret: secretKey,
+// One client per account key; rebuilt when the account's credentials change (rotation, resolver)
+const clients = new Map<string, CachedClient>();
+
+/** Test helper: forget every cached client */
+export const resetMuxClients = () => clients.clear();
+
+/**
+ * The Mux client of one account (v3.6.0). No key / null / "DEFAULT" → the legacy single-account config.
+ * An unknown account throws AccountNotConfiguredError before any client is built.
+ */
+export const getMuxClient = async (key?: string | null): Promise<Mux> => {
+  const account = await getAccount(key, await Config.getConfig());
+
+  const cached = clients.get(account.key);
+  if (cached && cached.tokenId === account.accessTokenId && cached.tokenSecret === account.secretKey) {
+    return cached.client;
+  }
+
+  const client = new Mux({
+    tokenId: account.accessTokenId,
+    tokenSecret: account.secretKey,
     defaultHeaders: {
       'x-source-platform': `Strapi CMS | ${pluginPkg.version}`,
     },
   });
+  clients.set(account.key, { tokenId: account.accessTokenId, tokenSecret: account.secretKey, client });
+
+  return client;
 };
 
+// accountsScoped (v3.6.0): every Mux call takes an account key. Read by the host app, which refuses
+// non-DEFAULT accounts when an older plugin without this marker is installed.
 const muxService = () => ({
+  accountsScoped: true as const,
+
   async signTextTrack(id: string | number) {
     return signTextTrack(resolveTextTrackKey(await Config.getConfig()), id);
   },
 
-  async getAssetById(assetId: string) {
-    const { video } = await getMuxClient();
+  async getAssetById(assetId: string, account?: string | null) {
+    const { video } = await getMuxClient(account);
 
     return await video.assets.retrieve(assetId);
   },
 
-  async getAssetByUploadId(uploadId: string) {
-    const { video } = await getMuxClient();
+  async getAssetByUploadId(uploadId: string, account?: string | null) {
+    const { video } = await getMuxClient(account);
 
     const assets = await video.assets.list({ upload_id: uploadId });
 
@@ -58,16 +87,19 @@ const muxService = () => ({
     config,
     storedTextTracks = [],
     corsOrigin,
+    account,
   }: {
     config: ParsedUploadConfig;
     storedTextTracks: StoredTextTrack[];
     corsOrigin: string;
+    /** Account key of the new asset (host: ctx.state.muxAccount); none → DEFAULT */
+    account?: string | null;
   }): Promise<Mux.Video.Uploads.Upload> {
     if (!corsOrigin || corsOrigin === '*') {
       throw new Error('getDirectUploadUrl: corsOrigin must be an explicit origin');
     }
 
-    const { video } = await getMuxClient();
+    const { video } = await getMuxClient(account);
 
     // video_quality is passed natively now (upstream #99); the encoding_tier workaround is gone.
     // AssetOptions is the type of new_asset_settings; inputs replaces the deprecated input param.
@@ -97,12 +129,15 @@ const muxService = () => ({
     url,
     config,
     storedTextTracks,
+    account,
   }: {
     url: string;
     storedTextTracks: StoredTextTrack[];
     config: ParsedUploadConfig;
+    /** Account key of the new asset (host: ctx.state.muxAccount); none → DEFAULT */
+    account?: string | null;
   }) {
-    const { video } = await getMuxClient();
+    const { video } = await getMuxClient(account);
 
     // inputs replaces the deprecated input param on asset creation (upstream #99)
     const assetParams: Mux.Video.Assets.AssetCreateParams = {
@@ -124,17 +159,18 @@ const muxService = () => ({
     return video.assets.create(assetParams);
   },
 
-  async deleteAsset(assetId: string) {
-    const { video } = await getMuxClient();
+  async deleteAsset(assetId: string, account?: string | null) {
+    const { video } = await getMuxClient(account);
 
     await video.assets.delete(assetId);
 
     return true;
   },
 
-  async signPlaybackId(playbackId: string, type: string) {
-    const { jwt } = await getMuxClient();
-    const { playbackSigningSecret, playbackSigningId } = await Config.getConfig();
+  // Signs with the signing key of the asset's account: a token of one Mux environment is not valid in another
+  async signPlaybackId(playbackId: string, type: string, account?: string | null) {
+    const { jwt } = await getMuxClient(account);
+    const { playbackSigningSecret, playbackSigningId } = await getAccount(account, await Config.getConfig());
 
     let baseOptions = {
       keyId: playbackSigningId,
@@ -156,18 +192,24 @@ const muxService = () => ({
     return { token };
   },
 
-  async createAssetTextTracks(assetId: string, tracks: Mux.Video.Assets.AssetCreateTrackParams[]) {
-    const { video } = await getMuxClient();
+  async createAssetTextTracks(
+    assetId: string,
+    tracks: Mux.Video.Assets.AssetCreateTrackParams[],
+    account?: string | null
+  ) {
+    const { video } = await getMuxClient(account);
 
     return await Promise.all(tracks.map((track) => video.assets.createTrack(assetId, track)));
   },
 
-  async deleteAssetTextTracks(assetId: string, trackIds: string[]) {
-    const { video } = await getMuxClient();
+  async deleteAssetTextTracks(assetId: string, trackIds: string[], account?: string | null) {
+    const { video } = await getMuxClient(account);
 
     return await Promise.all(trackIds.map((id) => video.assets.deleteTrack(assetId, id)));
   },
 });
+
+(muxService as any).accountsScoped = true;
 
 export default muxService;
 

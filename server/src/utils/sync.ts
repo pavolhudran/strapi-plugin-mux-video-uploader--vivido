@@ -1,3 +1,4 @@
+import { accountOfAsset } from './accounts';
 import { getService } from './index';
 import { forEachRateLimit } from './rate-limit';
 import { ASSET_MODEL } from './types';
@@ -34,14 +35,16 @@ const isNotFound = (error: any): boolean => error?.type === 'not_found' || error
 // as failed and the row stays as it is (the old code marked such rows as missing).
 export const syncAsset = async (row: any): Promise<void> => {
   const mux = getService('mux');
+  // The row's own account: asking another Mux environment would answer "not found" and mark it as gone
+  const account = accountOfAsset(row);
   let asset: any;
   let gone = false;
 
   try {
     if (row.asset_id) {
-      asset = await mux.getAssetById(row.asset_id);
+      asset = await mux.getAssetById(row.asset_id, account);
     } else if (row.upload_id) {
-      asset = await mux.getAssetByUploadId(row.upload_id);
+      asset = await mux.getAssetByUploadId(row.upload_id, account);
     } else {
       strapi.log.warn(`[mux-video-uploader] sync: mux-asset ${row.id} has neither asset_id nor upload_id`);
       return;
