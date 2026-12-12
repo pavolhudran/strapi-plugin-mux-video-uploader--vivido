@@ -35,6 +35,16 @@ const routes = [
       prefix: false,
     },
   },
+  // v3.6.0: one endpoint per Mux account; verified with that account's secret only
+  {
+    method: 'POST',
+    path: '/mux-video-uploader/webhook-handler/:account',
+    handler: 'mux.muxWebhookHandler',
+    config: {
+      auth: false,
+      prefix: false,
+    },
+  },
   {
     method: 'GET',
     path: '/mux-video-uploader/thumbnail/:documentId',

@@ -180,6 +180,29 @@ One install can work with several Mux accounts (environments). Without the setti
 - **Marker for host apps:** `accountsScoped: true` on the `mux` service (factory and instance). A host that stores non-DEFAULT accounts should refuse them (fail closed) when the installed plugin lacks the marker.
 - Subtitle URLs for Mux stay signed with the plugin's own key (`textTrackSigningSecret` / derived from the DEFAULT `secretKey`); they are verified by this server only, whatever the account.
 
+#### Webhooks per account
+
+| Path | Verified with | Rows it may change |
+|---|---|---|
+| `POST /mux-video-uploader/webhook-handler` (legacy) | every statically known secret: `accounts.*.webhookSigningSecret` first, then the top-level `webhookSigningSecret` list | rows of the account whose secret matched (a secret listed in both places belongs to the account; top-level-only secrets = `DEFAULT`) |
+| `POST /mux-video-uploader/webhook-handler/DEFAULT` | the top-level list without secrets that belong to another account | `DEFAULT` rows (`mux_account` null or `DEFAULT`) |
+| `POST /mux-video-uploader/webhook-handler/<KEY>` | only that account's `webhookSigningSecret` (static map or `resolveAccount`) | rows with `mux_account = <KEY>` |
+
+- An unknown or invalid key → 404 `{ "error": "unknown_mux_account" }` (the key is not echoed); an account without a webhook secret → 403 like a missing secret (logged as a configuration error).
+- Rows are looked up in the verified account only: an event can never update a row of another account. On a host without the `mux_account` attribute every row is `DEFAULT`, so events of another account update nothing.
+- `video.live_stream.*` events are ignored (answered `ignored`), as before.
+- `verifyMuxWebhookSignature` returns `{ valid: true, matchedIndex }` (index of the secret that matched).
+- The handler carries the marker `accountsScoped: true` next to `signatureVerified`.
+- Point each Mux environment at its own path (`…/webhook-handler/<KEY>`). The legacy path keeps working for hosts that have not switched yet.
+
+#### Release notes 3.6.0
+
+- New: several Mux accounts — `accounts` map, optional async `resolveAccount(key)` hook, per-asset `mux_account` used by every Mux call (client, signing key, upload, delete, text tracks, webhooks, sync); uploads take `ctx.state.muxAccount` set by the host.
+- New: per-account webhook path `/mux-video-uploader/webhook-handler/:account`; the legacy path tells which secret matched and applies the same row rule.
+- New: marker `accountsScoped` on the `mux` service and on `muxWebhookHandler`; error code `mux_account_not_configured` (503) for uploads and signing in an account configured nowhere.
+- Changed: `verifyMuxWebhookSignature` returns `matchedIndex` when valid; Mux clients are cached per account (rebuilt when credentials change); service methods take an optional trailing `account` argument.
+- Compatible: without `accounts` / `resolveAccount` and without the `mux_account` attribute the plugin behaves like 3.5.1 (`server/src/compat-v3.5.1.test.ts`). The markers `signatureVerified`, `entitlementGated` and `find.readScoped`, the upload error mapping, the signed subtitle URLs and the `@strapi/utils` peer dependency are unchanged.
+
 ## 🪝 Webhooks
 
 **Please note**: Since v3.4.2 every webhook is signature-verified over the raw request body. The host app must enable `includeUnparsed: true` on `strapi::body` (see "Webhook signature" above), otherwise every webhook is refused in `enforce` mode.
@@ -191,6 +214,8 @@ When setting up your Webhook configuration in the [Mux Dashboard](https://dashbo
 ```
 
 Where `{STRAPI_BASE_URL}` is the publicly accessible hostname of your [Strapi](https://strapi.io/) instance.
+
+With several Mux accounts (since 3.6.0) give each Mux environment its own URL, `{STRAPI_BASE_URL}/mux-video-uploader/webhook-handler/<ACCOUNT KEY>` (e.g. `/DEFAULT`, `/ERGOBODY`), and put that environment's signing secret into the account's `webhookSigningSecret`. See "Webhooks per account" above.
 
 ## 🧑‍⚖️ Permissions
 

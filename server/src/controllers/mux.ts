@@ -11,7 +11,15 @@ import {
   proxyMuxImage,
 } from '../utils/image-proxy';
 import { resolveAssetTitle } from '../utils/asset-write';
-import { AccountNotConfiguredError, accountOfAsset, accountRowData, getAccount } from '../utils/accounts';
+import {
+  AccountNotConfiguredError,
+  DEFAULT_ACCOUNT,
+  WebhookSecretEntry,
+  accountOfAsset,
+  accountRowData,
+  getAccount,
+  webhookSecretsByAccount,
+} from '../utils/accounts';
 import { parseRequest } from '../utils/parse-json-body';
 import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
 import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
@@ -21,14 +29,17 @@ import { isValidTextTrackSignature, resolveTextTrackKey } from '../utils/text-tr
 import { parseSigningSecrets, toRawBodyString, verifyMuxWebhookSignature } from '../utils/webhook-signature';
 import { ASSET_MODEL, TEXT_TRACK_MODEL } from '../utils/types';
 
-const processWebhookEvent = async (webhookEvent: any) => {
+// `account` (v3.6.0): the account whose secret verified the event. Rows are looked up only in that
+// account, so an event can never change a row of another account. video.live_stream.* events are not
+// handled here (the host app has its own live endpoint) and stay ignored.
+const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_ACCOUNT) => {
   const { type, data } = webhookEvent;
 
   switch (type) {
     // Handle video.upload.asset_created webhook
     case 'video.upload.asset_created': {
       try {
-        const muxAsset = await resolveMuxAsset({ upload_id: data.id });
+        const muxAsset = await resolveMuxAsset({ upload_id: data.id }, account);
         return [
           muxAsset.id,
           {
@@ -43,7 +54,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle video.asset.ready webhook
     case 'video.asset.ready': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset.id,
           {
@@ -64,7 +75,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle asset updated webhook (e.g., when static renditions status changes)
     case 'video.asset.updated': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset.id,
           {
@@ -81,7 +92,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle legacy static_renditions.ready webhook (deprecated mp4_support)
     case 'video.asset.static_renditions.ready': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset.id,
           {
@@ -98,9 +109,9 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle new static_rendition.ready webhook (static_renditions API)
     case 'video.asset.static_rendition.ready': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id }, account);
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, account);
         return [
           muxAsset.id,
           {
@@ -119,9 +130,9 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle static_rendition.created webhook
     case 'video.asset.static_rendition.created': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id }, account);
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, account);
         return [
           muxAsset.id,
           {
@@ -140,9 +151,9 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle static_rendition.errored webhook
     case 'video.asset.static_rendition.errored': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id }, account);
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, account);
         return [
           muxAsset.id,
           {
@@ -161,9 +172,9 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle static_rendition.skipped webhook
     case 'video.asset.static_rendition.skipped': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id }, account);
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, account);
         return [
           muxAsset.id,
           {
@@ -182,9 +193,9 @@ const processWebhookEvent = async (webhookEvent: any) => {
     // Handle static_rendition.deleted webhook
     case 'video.asset.static_rendition.deleted': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id }, account);
         // Fetch the complete asset data from Mux API to get updated static renditions
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, account);
         return [
           muxAsset.id,
           {
@@ -202,7 +213,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
     }
     case 'video.upload.errored': {
       try {
-        const muxAsset = await resolveMuxAsset({ upload_id: data.id });
+        const muxAsset = await resolveMuxAsset({ upload_id: data.id }, account);
         return [
           muxAsset.id,
           {
@@ -218,7 +229,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
     }
     case 'video.asset.errored': {
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.id }, account);
         return [
           muxAsset.id,
           {
@@ -237,9 +248,9 @@ const processWebhookEvent = async (webhookEvent: any) => {
       await deleteConfirmedTextTrack(data);
 
       try {
-        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id });
+        const muxAsset = await resolveMuxAsset({ asset_id: data.asset_id }, account);
         // Fetch the complete asset data from Mux API to get updated tracks
-        const completeAssetData = await getService('mux').getAssetById(data.asset_id, accountOfAsset(muxAsset));
+        const completeAssetData = await getService('mux').getAssetById(data.asset_id, account);
 
         // Create text track records for generated tracks (auto-captions)
         if (completeAssetData.tracks) {
@@ -255,8 +266,7 @@ const processWebhookEvent = async (webhookEvent: any) => {
             try {
               // Get signed token if asset is signed
               const signedToken = muxAsset.signed
-                ? (await getService('mux').signPlaybackId(muxAsset.playback_id, 'video', accountOfAsset(muxAsset)))
-                    .token
+                ? (await getService('mux').signPlaybackId(muxAsset.playback_id, 'video', account)).token
                 : undefined;
 
               // Fetch track content from Mux and convert to ParsedCustomTextTrack format
@@ -526,21 +536,56 @@ const UNPARSED_BODY = Symbol.for('unparsedBody');
 // Refused requests get a fixed body; the reason goes to the log only
 const WEBHOOK_CONFIG_FAILURES = ['missing_secret', 'missing_raw_body'];
 
+// The secrets a webhook path accepts, each with its account (v3.6.0); null = unknown account
+// - legacy path (no :account): every statically configured secret (accounts first, then the legacy list)
+// - /webhook-handler/DEFAULT: the legacy list without secrets that belong to another account
+// - /webhook-handler/<KEY>: only that account's webhookSigningSecret (static map or resolveAccount)
+const webhookSecretsForPath = async (
+  requested: unknown,
+  config: Awaited<ReturnType<typeof Config.getConfig>>
+): Promise<WebhookSecretEntry[] | null> => {
+  if (requested === undefined) return webhookSecretsByAccount(config);
+
+  let account;
+  try {
+    account = await getAccount(requested as string, config);
+  } catch (error) {
+    if (error instanceof AccountNotConfiguredError) return null;
+    throw error;
+  }
+
+  if (account.key === DEFAULT_ACCOUNT) {
+    return webhookSecretsByAccount(config).filter((entry) => entry.account === DEFAULT_ACCOUNT);
+  }
+  return parseSigningSecrets(account.webhookSigningSecret).map((secret) => ({ secret, account: account.key }));
+};
+
 const muxWebhookHandler = async (ctx: Context) => {
   const body = ctx.request.body as any;
   const config = await Config.getConfig();
   const mode = config.webhookSignatureMode === 'warn' ? 'warn' : 'enforce';
+  const requested = (ctx.params as any)?.account;
+
+  const candidates = await webhookSecretsForPath(requested, config);
+  if (candidates === null) {
+    // Same answer for an invalid and an unknown key; the parameter is not echoed
+    strapi.log.warn('mux-video-uploader: webhook for an unknown Mux account refused (404)');
+    ctx.status = 404;
+    ctx.body = { error: 'unknown_mux_account' };
+    return;
+  }
 
   // Mux signs the exact bytes it sent: verify against the raw body, never a re-serialised object.
   // Needs `strapi::body` with `includeUnparsed: true` in the host app.
   const verification = verifyMuxWebhookSignature({
     rawBody: toRawBodyString(body?.[UNPARSED_BODY]),
     header: ctx.request.headers['mux-signature'],
-    secrets: parseSigningSecrets(config.webhookSigningSecret),
+    secrets: candidates.map((entry) => entry.secret),
   });
 
   if (verification.valid === false) {
-    const message = `mux-video-uploader: webhook signature check failed (${verification.reason}), mode=${mode}`;
+    const where = requested === undefined ? '' : ` (account ${requested})`;
+    const message = `mux-video-uploader: webhook signature check failed (${verification.reason}), mode=${mode}${where}`;
     if (WEBHOOK_CONFIG_FAILURES.includes(verification.reason)) {
       strapi.log.error(message);
     } else {
@@ -554,8 +599,17 @@ const muxWebhookHandler = async (ctx: Context) => {
     }
   }
 
+  // The account path names the account; on the legacy path the matched secret tells it.
+  // An unverified event (warn mode only) on the legacy path is processed as DEFAULT, as before 3.6.0.
+  const account =
+    requested !== undefined
+      ? (candidates[0]?.account ?? String(requested))
+      : verification.valid
+        ? candidates[verification.matchedIndex].account
+        : DEFAULT_ACCOUNT;
+
   try {
-    const outcome = await processWebhookEvent(body);
+    const outcome = await processWebhookEvent(body, account);
 
     if (outcome === undefined) {
       ctx.send('ignored');
@@ -575,6 +629,8 @@ const muxWebhookHandler = async (ctx: Context) => {
 
 // Read by the host app: it refuses webhooks when this marker is missing (same pattern as entitlementGated)
 (muxWebhookHandler as any).signatureVerified = true;
+// v3.6.0: per-account webhook path, a webhook changes only rows of the verified account
+(muxWebhookHandler as any).accountsScoped = true;
 
 const SIGNABLE_TYPES = ['video', 'thumbnail', 'storyboard', 'animated'];
 // Storyboard is a frame grid of the whole video, so it is gated like video;
