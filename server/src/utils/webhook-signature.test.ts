@@ -65,7 +65,7 @@ describe('verifyMuxWebhookSignature', () => {
   it('accepts a valid signature', () => {
     expect(
       verifyMuxWebhookSignature({ rawBody: BODY, header: header(SECRET), secrets: [SECRET], nowSeconds: NOW })
-    ).toEqual({ valid: true });
+    ).toEqual({ valid: true, matchedIndex: 0 });
   });
 
   it('accepts a signature made with any configured secret', () => {
@@ -76,7 +76,23 @@ describe('verifyMuxWebhookSignature', () => {
         secrets: [SECRET, OTHER_SECRET],
         nowSeconds: NOW,
       })
-    ).toEqual({ valid: true });
+    ).toEqual({ valid: true, matchedIndex: 1 });
+  });
+
+  it('returns { valid: true, matchedIndex } — the index of the secret that matched (v3.6.0)', () => {
+    const secrets = ['one', 'two', 'three'];
+    for (const [index, secret] of secrets.entries()) {
+      expect(verifyMuxWebhookSignature({ rawBody: BODY, header: header(secret), secrets, nowSeconds: NOW })).toEqual({
+        valid: true,
+        matchedIndex: index,
+      });
+    }
+    // Several v1 values (Mux sends one per active secret while rotating): the first matching secret wins
+    const both = `t=${NOW},v1=${sign('three', NOW, BODY)},v1=${sign('two', NOW, BODY)}`;
+    expect(verifyMuxWebhookSignature({ rawBody: BODY, header: both, secrets, nowSeconds: NOW })).toEqual({
+      valid: true,
+      matchedIndex: 1,
+    });
   });
 
   it('rejects a signature made with an unknown secret', () => {
@@ -117,7 +133,7 @@ describe('verifyMuxWebhookSignature', () => {
         secrets: [SECRET],
         nowSeconds: NOW,
       })
-    ).toEqual({ valid: true });
+    ).toEqual({ valid: true, matchedIndex: 0 });
   });
 
   it('reports why a request cannot be checked', () => {

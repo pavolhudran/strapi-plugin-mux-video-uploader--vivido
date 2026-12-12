@@ -2,6 +2,8 @@ import { errors } from '@strapi/utils';
 import type { Context } from 'koa';
 import type { ZodError } from 'zod';
 
+import { AccountNotConfiguredError } from './accounts';
+
 export type RequestPart = 'body' | 'params' | 'query';
 
 // Field paths and Zod issue codes only: no messages, no received values, no schema text
@@ -68,17 +70,37 @@ export const callMux = async <T>(call: () => Promise<T>): Promise<T> => {
   try {
     return await call();
   } catch (error) {
-    if (error instanceof errors.ApplicationError) throw error;
+    if (error instanceof errors.ApplicationError || error instanceof AccountNotConfiguredError) throw error;
     throw new MuxUploadError(error);
   }
 };
 
-// withSafeErrors plus: a MuxUploadError answers 502 mux_upload_failed, logged without the Mux text
+// The upload's account (v3.6.0, ctx.state.muxAccount) is configured nowhere: nothing was stored, nothing sent to Mux
+export const MUX_ACCOUNT_NOT_CONFIGURED_BODY = {
+  data: null,
+  error: {
+    status: 503,
+    name: 'ServiceUnavailableError',
+    message: 'Video upload service unavailable',
+    details: { code: 'mux_account_not_configured' },
+  },
+};
+
+// withSafeErrors plus: a MuxUploadError answers 502 mux_upload_failed, logged without the Mux text;
+// an unknown account answers 503 mux_account_not_configured
 export const withUploadErrors = (name: string, handler: (ctx: Context) => Promise<unknown>) =>
   withSafeErrors(name, async (ctx: Context) => {
     try {
       return await handler(ctx);
     } catch (error) {
+      if (error instanceof AccountNotConfiguredError) {
+        strapi.log.error(
+          `[mux-video-uploader] ${name}: account ${error.account ?? '(invalid)'} is not configured — answering 503`
+        );
+        ctx.status = 503;
+        ctx.body = MUX_ACCOUNT_NOT_CONFIGURED_BODY;
+        return undefined;
+      }
       if (!(error instanceof MuxUploadError)) throw error;
 
       const cause = error.cause as { name?: string; status?: unknown; statusCode?: unknown } | null;

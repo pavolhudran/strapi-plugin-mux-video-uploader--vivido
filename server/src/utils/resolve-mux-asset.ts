@@ -1,13 +1,26 @@
 import { MuxAsset } from '../content-types/mux-asset/types';
+import { accountFilter } from './accounts';
 import { ASSET_MODEL } from './types';
 
-export const resolveMuxAsset = async (filters: MuxAssetFilter): Promise<MuxAsset> => {
+/**
+ * The first asset row matching `filters`. With `account` (v3.6.0, webhooks) only rows of that account
+ * are considered: DEFAULT also matches rows without a key; on a host without the `mux_account`
+ * attribute another account matches nothing. A row of another account is never returned.
+ */
+export const resolveMuxAsset = async (filters: MuxAssetFilter, account?: string): Promise<MuxAsset> => {
   // const muxAssets = await strapi.documents(ASSET_MODEL).findMany({
   //   filters: filters as any
   // });
 
+  let scoped: Record<string, unknown> = filters as Record<string, unknown>;
+  if (account !== undefined) {
+    const scope = accountFilter(account);
+    if (scope === null) throw new Error('Unable to resolve mux-asset');
+    if (Object.keys(scope).length > 0) scoped = { $and: [filters, scope] };
+  }
+
   const muxAssets = await strapi.db.query(ASSET_MODEL).findMany({
-    filters,
+    filters: scoped,
   });
 
   const asset = muxAssets ? (Array.isArray(muxAssets) ? muxAssets[0] : muxAssets) : undefined;

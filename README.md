@@ -139,6 +139,70 @@ Titles: the schema requires 3 to 255 characters and `mux-asset` has no drafts, s
 
 `sync()` in `server/src/utils/sync.ts` is fixed and tested but not called anywhere.
 
+### Several accounts (since 3.6.0)
+
+One install can work with several Mux accounts (environments). Without the settings below the plugin behaves exactly like 3.5.1: one account, `DEFAULT`, configured by the top-level fields.
+
+```ts
+// Path: ./config/plugins.ts
+"mux-video-uploader": {
+  enabled: true,
+  config: {
+    // DEFAULT — the top-level fields, unchanged
+    accessTokenId: env('MUX_ACCESS_TOKEN_ID'),
+    secretKey: env('MUX_ACCESS_TOKEN_SECRET'),
+    playbackSigningId: env('MUX_SIGNING_KEY_ID'),
+    playbackSigningSecret: env('MUX_SIGNING_KEY_PRIVATE_KEY'),
+    webhookSigningSecret: env('MUX_WEBHOOK_SIGNING_SECRET'),
+    // Further accounts by key: /^[A-Z][A-Z0-9_]{0,31}$/ (DEFAULT itself is not allowed here)
+    accounts: {
+      ERGOBODY: {
+        accessTokenId: env('MUX_ACCESS_ERGOBODY_TOKEN_ID'),      // required
+        secretKey: env('MUX_ACCESS_ERGOBODY_TOKEN_SECRET'),      // required
+        playbackSigningId: env('MUX_ERGOBODY_SIGNING_KEY_ID'),
+        playbackSigningSecret: env('MUX_ERGOBODY_SIGNING_KEY_PRIVATE_KEY'),
+        webhookSigningSecret: env('MUX_ERGOBODY_WEBHOOK_SIGNING_SECRET'), // one secret or a comma list
+      },
+    },
+    // Optional: async (key) => credentials | null, asked BEFORE `accounts` for every key except DEFAULT.
+    // null / undefined → the static map. Meant for accounts kept elsewhere (keys `creator:<id>`, /^creator:[a-z0-9]{1,64}$/).
+    resolveAccount: undefined,
+  },
+},
+```
+
+- **Validation at boot:** every `accounts` entry needs `accessTokenId` and `secretKey`, keys must match the pattern, `resolveAccount` must be a function. Error messages name the key and the missing field, never a value.
+- **Which account an asset belongs to:** the row's `mux_account`, else `DEFAULT`. The plugin's own `mux-asset` schema has no such attribute: the host adds a `mux_account` string attribute to its extended `mux-asset` schema. Without the attribute nothing is written and every row is `DEFAULT`.
+- **Every Mux call takes the asset's account:** reading an asset, deleting it, text tracks (create / delete), signing playback tokens (the account's own signing key — a token of one Mux environment is not valid in another), the static-rendition and track webhooks, `sync()`.
+- **New uploads:** `POST /direct-upload` and `POST /remote-upload` create the upload in `ctx.state.muxAccount`, which the host sets in a wrapper before the handler (e.g. from the uploader's profile); nothing set (admin panel, older hosts) → `DEFAULT`. The new row stores the key in `mux_account` for a non-DEFAULT account when the host schema has the attribute; `DEFAULT` rows stay without a key, like 3.5.1 rows. An account configured nowhere (or an invalid key) answers 503 `{ "data": null, "error": { "status": 503, "name": "ServiceUnavailableError", "message": "Video upload service unavailable", "details": { "code": "mux_account_not_configured" } } }` before anything is stored or sent to Mux.
+- **Signing:** `GET /sign/:playbackId` signs with the account of the asset row it found (the entitlement gate is unchanged); an account configured nowhere → 503 `mux_account_not_configured`, nothing is signed with another key. `service('mux').signPlaybackId(playbackId, type, account?)` — without `account` it signs with `DEFAULT`, so host code that signs by itself must pass `accountOfAsset(row)`.
+- **Service signatures:** `getAssetById(id, account?)`, `getAssetByUploadId(id, account?)`, `deleteAsset(id, account?)`, `createAssetTextTracks(id, tracks, account?)`, `deleteAssetTextTracks(id, trackIds, account?)`, `getDirectUploadUrl({ …, account? })`, `createRemoteAsset({ …, account? })`, `signPlaybackId(playbackId, type, account?)`; no account = `DEFAULT`. Clients are cached per key and rebuilt when the credentials change.
+- **Marker for host apps:** `accountsScoped: true` on the `mux` service (factory and instance). A host that stores non-DEFAULT accounts should refuse them (fail closed) when the installed plugin lacks the marker.
+- Subtitle URLs for Mux stay signed with the plugin's own key (`textTrackSigningSecret` / derived from the DEFAULT `secretKey`); they are verified by this server only, whatever the account.
+
+#### Webhooks per account
+
+| Path | Verified with | Rows it may change |
+|---|---|---|
+| `POST /mux-video-uploader/webhook-handler` (legacy) | every statically known secret: `accounts.*.webhookSigningSecret` first, then the top-level `webhookSigningSecret` list | rows of the account whose secret matched (a secret listed in both places belongs to the account; top-level-only secrets = `DEFAULT`) |
+| `POST /mux-video-uploader/webhook-handler/DEFAULT` | the top-level list without secrets that belong to another account | `DEFAULT` rows (`mux_account` null or `DEFAULT`) |
+| `POST /mux-video-uploader/webhook-handler/<KEY>` | only that account's `webhookSigningSecret` (static map or `resolveAccount`) | rows with `mux_account = <KEY>` |
+
+- An unknown or invalid key → 404 `{ "error": "unknown_mux_account" }` (the key is not echoed); an account without a webhook secret → 403 like a missing secret (logged as a configuration error).
+- Rows are looked up in the verified account only: an event can never update a row of another account. On a host without the `mux_account` attribute every row is `DEFAULT`, so events of another account update nothing.
+- `video.live_stream.*` events are ignored (answered `ignored`), as before.
+- `verifyMuxWebhookSignature` returns `{ valid: true, matchedIndex }` (index of the secret that matched).
+- The handler carries the marker `accountsScoped: true` next to `signatureVerified`.
+- Point each Mux environment at its own path (`…/webhook-handler/<KEY>`). The legacy path keeps working for hosts that have not switched yet.
+
+#### Release notes 3.6.0
+
+- New: several Mux accounts — `accounts` map, optional async `resolveAccount(key)` hook, per-asset `mux_account` used by every Mux call (client, signing key, upload, delete, text tracks, webhooks, sync); uploads take `ctx.state.muxAccount` set by the host.
+- New: per-account webhook path `/mux-video-uploader/webhook-handler/:account`; the legacy path tells which secret matched and applies the same row rule.
+- New: marker `accountsScoped` on the `mux` service and on `muxWebhookHandler`; error code `mux_account_not_configured` (503) for uploads and signing in an account configured nowhere.
+- Changed: `verifyMuxWebhookSignature` returns `matchedIndex` when valid; Mux clients are cached per account (rebuilt when credentials change); service methods take an optional trailing `account` argument.
+- Compatible: without `accounts` / `resolveAccount` and without the `mux_account` attribute the plugin behaves like 3.5.1 (`server/src/compat-v3.5.1.test.ts`). The markers `signatureVerified`, `entitlementGated` and `find.readScoped`, the upload error mapping, the signed subtitle URLs and the `@strapi/utils` peer dependency are unchanged.
+
 ## 🪝 Webhooks
 
 **Please note**: Since v3.4.2 every webhook is signature-verified over the raw request body. The host app must enable `includeUnparsed: true` on `strapi::body` (see "Webhook signature" above), otherwise every webhook is refused in `enforce` mode.
@@ -150,6 +214,8 @@ When setting up your Webhook configuration in the [Mux Dashboard](https://dashbo
 ```
 
 Where `{STRAPI_BASE_URL}` is the publicly accessible hostname of your [Strapi](https://strapi.io/) instance.
+
+With several Mux accounts (since 3.6.0) give each Mux environment its own URL, `{STRAPI_BASE_URL}/mux-video-uploader/webhook-handler/<ACCOUNT KEY>` (e.g. `/DEFAULT`, `/ERGOBODY`), and put that environment's signing secret into the account's `webhookSigningSecret`. See "Webhooks per account" above.
 
 ## 🧑‍⚖️ Permissions
 

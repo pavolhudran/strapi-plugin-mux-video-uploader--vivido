@@ -10,7 +10,10 @@ export type WebhookSignatureFailure =
   | 'timestamp_out_of_tolerance'
   | 'signature_mismatch';
 
-export type WebhookSignatureResult = { valid: true } | { valid: false; reason: WebhookSignatureFailure };
+// matchedIndex (v3.6.0): index in `secrets` of the first secret that matched — tells which account sent the event
+export type WebhookSignatureResult =
+  | { valid: true; matchedIndex: number }
+  | { valid: false; reason: WebhookSignatureFailure };
 
 export interface VerifyMuxWebhookSignatureInput {
   rawBody: string | null | undefined;
@@ -87,13 +90,13 @@ export const verifyMuxWebhookSignature = ({
   }
 
   // No early exit: every secret/signature pair is compared so timing does not reveal which one matched
-  let matched = false;
-  for (const secret of secrets) {
+  let matchedIndex = -1;
+  secrets.forEach((secret, index) => {
     const expected = computeSignature(secret, parsed.timestamp, rawBody);
     for (const signature of parsed.signatures) {
-      if (safeEqualHex(expected, signature)) matched = true;
+      if (safeEqualHex(expected, signature) && matchedIndex === -1) matchedIndex = index;
     }
-  }
+  });
 
-  return matched ? { valid: true } : { valid: false, reason: 'signature_mismatch' };
+  return matchedIndex >= 0 ? { valid: true, matchedIndex } : { valid: false, reason: 'signature_mismatch' };
 };

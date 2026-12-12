@@ -16,6 +16,8 @@ export interface MuxAsset extends MuxAssetUpdate {
   createdAt: string;
   updatedAt: string;
   asset_data?: Mux.Video.Assets.Asset;
+  /** Mux account key (v3.6.0); only on hosts whose mux-asset type has the attribute. Missing / null = DEFAULT */
+  mux_account?: string | null;
 }
 
 export interface MuxAssetUpdate {

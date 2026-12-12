@@ -98,6 +98,20 @@ describe('sync (#55)', () => {
     expect(log.error).toHaveBeenCalledTimes(1);
   });
 
+  it('asks the account of the row (v3.6.0), DEFAULT for a row without one', async () => {
+    mocks.getAssetById.mockResolvedValue(READY);
+    mocks.getAssetByUploadId.mockResolvedValue(undefined);
+
+    await syncAsset({ id: 1, asset_id: 'mux-asset-1', mux_account: 'ERGOBODY' });
+    expect(mocks.getAssetById).toHaveBeenLastCalledWith('mux-asset-1', 'ERGOBODY');
+
+    await syncAsset({ id: 2, upload_id: 'up-2', mux_account: 'ERGOBODY' });
+    expect(mocks.getAssetByUploadId).toHaveBeenLastCalledWith('up-2', 'ERGOBODY');
+
+    await syncAsset({ id: 3, asset_id: 'mux-asset-3' });
+    expect(mocks.getAssetById).toHaveBeenLastCalledWith('mux-asset-3', 'DEFAULT');
+  });
+
   it('does nothing when no row needs syncing', async () => {
     await expect(sync({ interval: 0 })).resolves.toEqual({ scanned: 0, processed: 0, failed: 0 });
     expect(update).not.toHaveBeenCalled();
