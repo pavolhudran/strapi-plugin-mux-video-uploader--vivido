@@ -1,10 +1,12 @@
 import Mux from '@mux/mux-node';
+import { errors } from '@strapi/utils';
 
 import { ParsedUploadConfig, StoredTextTrack, uploadConfigToNewAssetInput } from '../../../types/shared-types';
 import pluginPkg from '../../../package.json';
 import { Config } from '../utils';
 import { getAccount } from '../utils/accounts';
 import { resolveTextTrackKey, signTextTrack } from '../utils/text-track-signature';
+import { muxSignatureType } from '../utils/sign-type';
 
 export interface UploadRequestConfig {
   /**
@@ -169,6 +171,12 @@ const muxService = () => ({
 
   // Signs with the signing key of the asset's account: a token of one Mux environment is not valid in another
   async signPlaybackId(playbackId: string, type: string, account?: string | null) {
+    // vivido2-api T-082: `animated` is signed as `gif` (the SDK knows no "animated"); an unknown type is refused
+    // before any SDK call instead of a thrown 500
+    const signatureType = muxSignatureType(type);
+    if (!signatureType) {
+      throw new errors.ValidationError('Invalid or missing type');
+    }
     const { jwt } = await getMuxClient(account);
     const { playbackSigningSecret, playbackSigningId } = await getAccount(account, await Config.getConfig());
 
@@ -185,7 +193,7 @@ const muxService = () => ({
     const token = await jwt.signPlaybackId(playbackId, {
       ...baseOptions,
       // @ts-expect-error This `type` type isn't properly exposed by the Mux SDK
-      type,
+      type: signatureType,
       params,
     });
 
