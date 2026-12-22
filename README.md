@@ -195,6 +195,11 @@ One install can work with several Mux accounts (environments). Without the setti
 - The handler carries the marker `accountsScoped: true` next to `signatureVerified`.
 - Point each Mux environment at its own path (`…/webhook-handler/<KEY>`). The legacy path keeps working for hosts that have not switched yet.
 
+#### Release notes 3.6.1
+
+- Fixed: `GET /sign/:playbackId?type=animated` signs with the Mux SDK type `gif` (the animated preview `image.mux.com/<id>/animated.gif`); it answered 500 "Invalid signature type: animated" before. The `mux` service's `signPlaybackId` refuses any other type than `video`, `thumbnail`, `storyboard`, `animated` with a validation error (400) before any Mux call (vivido2-api T-082).
+- Compatible: routes, markers and the entitlement gate are unchanged.
+
 #### Release notes 3.6.0
 
 - New: several Mux accounts — `accounts` map, optional async `resolveAccount(key)` hook, per-asset `mux_account` used by every Mux call (client, signing key, upload, delete, text tracks, webhooks, sync); uploads take `ctx.state.muxAccount` set by the host.
