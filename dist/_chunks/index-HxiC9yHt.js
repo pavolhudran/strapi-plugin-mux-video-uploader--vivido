@@ -63,7 +63,7 @@ const index = {
         defaultMessage: "Mux Video Uploader"
       },
       permissions: [pluginPermissions.mainRead],
-      Component: () => Promise.resolve().then(() => require("./App-Dda7mfD5.js"))
+      Component: () => Promise.resolve().then(() => require("./App-BJhpKKOb.js"))
     });
     app.registerPlugin({
       id: PLUGIN_ID,

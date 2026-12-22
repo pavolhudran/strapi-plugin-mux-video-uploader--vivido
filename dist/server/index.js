@@ -2334,10 +2334,19 @@ const routes = {
     routes: routes$1
   }
 };
-const version = "3.6.0";
+const version = "3.6.1";
 const pluginPkg = {
   version
 };
+const SIGNATURE_TYPES = {
+  video: "video",
+  thumbnail: "thumbnail",
+  storyboard: "storyboard",
+  animated: "gif"
+};
+function muxSignatureType(type) {
+  return typeof type === "string" && Object.prototype.hasOwnProperty.call(SIGNATURE_TYPES, type) ? SIGNATURE_TYPES[type] : null;
+}
 const clients = /* @__PURE__ */ new Map();
 const getMuxClient = async (key) => {
   const account = await getAccount(key, await getConfig());
@@ -2424,6 +2433,10 @@ const muxService = () => ({
   },
   // Signs with the signing key of the asset's account: a token of one Mux environment is not valid in another
   async signPlaybackId(playbackId, type, account) {
+    const signatureType = muxSignatureType(type);
+    if (!signatureType) {
+      throw new utils.errors.ValidationError("Invalid or missing type");
+    }
     const { jwt } = await getMuxClient(account);
     const { playbackSigningSecret, playbackSigningId } = await getAccount(account, await getConfig());
     let baseOptions = {
@@ -2437,7 +2450,7 @@ const muxService = () => ({
     const token = await jwt.signPlaybackId(playbackId, {
       ...baseOptions,
       // @ts-expect-error This `type` type isn't properly exposed by the Mux SDK
-      type,
+      type: signatureType,
       params
     });
     return { token };

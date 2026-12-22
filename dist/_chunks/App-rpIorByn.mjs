@@ -6,7 +6,7 @@ import React from "react";
 import { useIntl } from "react-intl";
 import styled from "styled-components";
 import { WarningCircle, Lock, Earth, Plus, Download, Trash, Pencil, Duplicate } from "@strapi/icons";
-import { P as PLUGIN_ID, g as getTranslation, p as pluginPermissions } from "./index-BRbSzryQ.mjs";
+import { P as PLUGIN_ID, g as getTranslation, p as pluginPermissions } from "./index-DzhnHBIj.mjs";
 import { Duration } from "luxon";
 import { createUpload } from "@mux/upchunk";
 import { useFormik } from "formik";
@@ -1121,7 +1121,7 @@ const Header = (props) => {
     /* @__PURE__ */ jsx(ModalNewUpload, { isOpen: isNewUploadOpen, onToggle: handleOnNewUploadClose })
   ] });
 };
-const version = "3.6.0";
+const version = "3.6.1";
 const pluginPkg = {
   version
 };
