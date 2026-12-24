@@ -4,7 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), queryAsset: vi.fn() }));
 
 vi.mock('../utils', () => ({ Config: { getConfig: mocks.getConfig }, getService: vi.fn() }));
-vi.mock('../utils/resolve-mux-asset', () => ({ queryAsset: mocks.queryAsset, resolveMuxAsset: vi.fn() }));
+vi.mock('../utils/resolve-mux-asset', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/resolve-mux-asset')>()),
+  queryAsset: mocks.queryAsset,
+  resolveMuxAsset: vi.fn(),
+}));
 vi.mock('../utils/text-tracks', () => ({ updateTextTracks: vi.fn() }));
 
 import { updateTextTracks } from '../utils/text-tracks';
@@ -498,6 +502,43 @@ describe('mux-asset reads (#52)', () => {
       await controller.update(ctx);
 
       expect(ctx.notFound).toHaveBeenCalledWith('mux-asset.notFound');
+    });
+
+    it('trims the new title and refuses a too short, too long or non-text title before writing anything (DF-603)', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      await controller.update(ctxWithBody(USER, { title: '  New title  ' }));
+      expect(mocks.queryAsset).toHaveBeenCalledWith(ASSET, 'a1', 'update', { data: { title: 'New title' } });
+
+      for (const title of ['ab', '   ab   ', 'x'.repeat(256), 42, { text: 'abc' }]) {
+        vi.mocked(updateTextTracks).mockClear();
+        mocks.queryAsset.mockClear();
+        mocks.queryAsset.mockResolvedValue(ROW);
+        for (const state of [USER, SITE_ADMIN]) {
+          const ctx = ctxWithBody(state, { title, custom_text_tracks: [] });
+          await controller.update(ctx);
+          expect(ctx.badRequest).toHaveBeenCalledWith('title must be a text of 3 to 255 characters');
+        }
+        expect(updateTextTracks).not.toHaveBeenCalled();
+        expect(mocks.queryAsset).not.toHaveBeenCalledWith(ASSET, 'a1', 'update', expect.anything());
+      }
+    });
+
+    it('keeps the title when none, null or an empty one is sent (DF-603)', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      for (const body of [{}, { title: null }, { title: '' }]) {
+        const ctx = ctxWithBody(USER, { ...body, custom_text_tracks: [] });
+        await expect(controller.update(ctx)).resolves.toEqual({ ok: true });
+        expect(ctx.badRequest).not.toHaveBeenCalled();
+      }
+      expect(mocks.queryAsset).not.toHaveBeenCalledWith(ASSET, 'a1', 'update', expect.anything());
+    });
+
+    it('accepts a title of exactly 3 and of exactly 255 characters', async () => {
+      dbFindOne.mockResolvedValue(ROW);
+      for (const title of ['abc', 'y'.repeat(255)]) {
+        await expect(controller.update(ctxWithBody(USER, { title }))).resolves.toEqual({ ok: true });
+        expect(mocks.queryAsset).toHaveBeenCalledWith(ASSET, 'a1', 'update', { data: { title } });
+      }
     });
 
     it('keeps the update open for admins, without the uploader lookup', async () => {

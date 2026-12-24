@@ -21,6 +21,7 @@ import {
   isValidUploadId,
   pickCreateData,
   resolveAssetTitle,
+  resolveTitleUpdate,
 } from '../utils/asset-write';
 import { withSafeErrors } from '../utils/errors';
 import { queryAsset } from '../utils/resolve-mux-asset';
@@ -326,11 +327,18 @@ const update = async (ctx: Context) => {
 
   const { title, custom_text_tracks } = <MuxAssetUpdate>ctx.request.body;
 
+  // Checked before anything is written (the text tracks are changed first)
+  const titleUpdate = resolveTitleUpdate(title);
+  if (!titleUpdate.ok) {
+    ctx.badRequest('title must be a text of 3 to 255 characters');
+    return;
+  }
+
   /** Let Mux's webhook handlers notify us of track changes */
   await updateTextTracks(muxAsset, custom_text_tracks);
 
-  if (typeof title === 'string' && title) {
-    await queryAsset(ASSET_MODEL, documentId, 'update', { data: { title } });
+  if (titleUpdate.title !== null) {
+    await queryAsset(ASSET_MODEL, documentId, 'update', { data: { title: titleUpdate.title } });
   }
 
   return { ok: true };

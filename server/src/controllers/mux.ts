@@ -22,7 +22,7 @@ import {
 } from '../utils/accounts';
 import { parseRequest } from '../utils/parse-json-body';
 import { parseOriginList, resolveUploadCorsOrigin } from '../utils/upload-cors';
-import { resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
+import { isMuxAssetNotFound, resolveMuxAsset, queryAsset } from '../utils/resolve-mux-asset';
 import { storeTextTracks, getMuxTextTrackUrl } from '../utils/text-tracks';
 import { deleteConfirmedTextTrack } from '../utils/text-track-cleanup';
 import { isValidTextTrackSignature, resolveTextTrackKey } from '../utils/text-track-signature';
@@ -32,6 +32,16 @@ import { ASSET_MODEL, TEXT_TRACK_MODEL } from '../utils/types';
 // `account` (v3.6.0): the account whose secret verified the event. Rows are looked up only in that
 // account, so an event can never change a row of another account. video.live_stream.* events are not
 // handled here (the host app has its own live endpoint) and stay ignored.
+// Mux track ids that already have a generated-caption row (track_id is set only on those rows)
+const storedTrackIds = async (trackIds: string[]): Promise<Set<string>> => {
+  const ids = trackIds.filter((id) => typeof id === 'string' && id.length > 0);
+  if (ids.length === 0) return new Set();
+  const rows: Array<{ track_id?: string | null }> = await strapi.db
+    .query(TEXT_TRACK_MODEL)
+    .findMany({ where: { track_id: { $in: ids } }, select: ['track_id'] });
+  return new Set(rows.map((row) => row.track_id).filter((id): id is string => typeof id === 'string'));
+};
+
 const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_ACCOUNT) => {
   const { type, data } = webhookEvent;
 
@@ -47,6 +57,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.upload.asset_created webhook - no matching upload_id: ${data.id}`);
         return undefined;
       }
@@ -68,6 +80,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.ready webhook - no matching asset_id: ${data.id}`);
         return undefined;
       }
@@ -85,6 +99,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.updated webhook - no matching asset_id: ${data.id}`);
         return undefined;
       }
@@ -102,6 +118,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.static_renditions.ready webhook - no matching asset_id: ${data.id}`);
         return undefined;
       }
@@ -121,6 +139,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.ready webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -142,6 +162,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.created webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -163,6 +185,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.errored webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -184,6 +208,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.skipped webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -205,6 +231,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.deleted webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -223,6 +251,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.upload.errored webhook - no matching upload_id: ${data.id}`);
         return undefined;
       }
@@ -239,6 +269,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.errored webhook - no matching asset_id: ${data.id}`);
         return undefined;
       }
@@ -262,7 +294,11 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
               track.text_source === 'generated_vod'
           );
 
-          if (newTextTracks.length > 0) {
+          // A track event repeats every ready track of the asset: store only tracks without a row yet (DF-665)
+          const alreadyStored = await storedTrackIds(newTextTracks.map((track: any) => track.id));
+          const unstoredTracks = newTextTracks.filter((track: any) => !alreadyStored.has(track.id));
+
+          if (unstoredTracks.length > 0) {
             try {
               // Get signed token if asset is signed
               const signedToken = muxAsset.signed
@@ -271,7 +307,7 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
 
               // Fetch track content from Mux and convert to ParsedCustomTextTrack format
               const tracksToStore = await Promise.all(
-                newTextTracks.map(async (track: any) => {
+                unstoredTracks.map(async (track: any) => {
                   try {
                     // Get track content from Mux
                     const trackUrl = getMuxTextTrackUrl({
@@ -329,6 +365,8 @@ const processWebhookEvent = async (webhookEvent: any, account: string = DEFAULT_
           },
         ] as const;
       } catch (error) {
+        // DF-608: only an unknown asset is skipped; a database error answers 500 so Mux retries
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.track.ready webhook - no matching asset_id: ${data.asset_id}`);
         return undefined;
       }
@@ -622,8 +660,9 @@ const muxWebhookHandler = async (ctx: Context) => {
     }
   } catch (error) {
     strapi.log.error('Webhook processing failed:', error);
-    ctx.status = 500;
-    ctx.send({ error: 'Webhook processing failed' });
+    // 500 so Mux sends the event again. Strapi's ctx.send(data, status = 200) sets the status itself:
+    // the status must be its second argument, a ctx.status set before it is overwritten (DF-608).
+    ctx.send({ error: 'Webhook processing failed' }, 500);
   }
 };
 

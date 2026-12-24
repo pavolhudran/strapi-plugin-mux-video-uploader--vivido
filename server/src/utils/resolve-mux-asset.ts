@@ -2,6 +2,16 @@ import { MuxAsset } from '../content-types/mux-asset/types';
 import { accountFilter } from './accounts';
 import { ASSET_MODEL } from './types';
 
+/** No asset row matches (a webhook for an asset this app does not know is skipped, not retried). */
+export class MuxAssetNotFoundError extends Error {
+  constructor() {
+    super('Unable to resolve mux-asset');
+    this.name = 'MuxAssetNotFoundError';
+  }
+}
+
+export const isMuxAssetNotFound = (error: unknown): boolean => error instanceof MuxAssetNotFoundError;
+
 /**
  * The first asset row matching `filters`. With `account` (v3.6.0, webhooks) only rows of that account
  * are considered: DEFAULT also matches rows without a key; on a host without the `mux_account`
@@ -15,7 +25,7 @@ export const resolveMuxAsset = async (filters: MuxAssetFilter, account?: string)
   let scoped: Record<string, unknown> = filters as Record<string, unknown>;
   if (account !== undefined) {
     const scope = accountFilter(account);
-    if (scope === null) throw new Error('Unable to resolve mux-asset');
+    if (scope === null) throw new MuxAssetNotFoundError();
     if (Object.keys(scope).length > 0) scoped = { $and: [filters, scope] };
   }
 
@@ -25,7 +35,7 @@ export const resolveMuxAsset = async (filters: MuxAssetFilter, account?: string)
 
   const asset = muxAssets ? (Array.isArray(muxAssets) ? muxAssets[0] : muxAssets) : undefined;
 
-  if (!asset) throw new Error('Unable to resolve mux-asset');
+  if (!asset) throw new MuxAssetNotFoundError();
 
   return asset;
 };
