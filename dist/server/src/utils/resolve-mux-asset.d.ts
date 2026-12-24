@@ -1,4 +1,9 @@
 import { MuxAsset } from '../content-types/mux-asset/types';
+/** No asset row matches (a webhook for an asset this app does not know is skipped, not retried). */
+export declare class MuxAssetNotFoundError extends Error {
+    constructor();
+}
+export declare const isMuxAssetNotFound: (error: unknown) => boolean;
 /**
  * The first asset row matching `filters`. With `account` (v3.6.0, webhooks) only rows of that account
  * are considered: DEFAULT also matches rows without a key; on a host without the `mux_account`

@@ -585,6 +585,12 @@ const resolveAssetTitle = (title) => {
   const text = typeof title === "string" ? title.trim() : "";
   return text.length >= 3 ? text : UNTITLED_ASSET_TITLE;
 };
+const resolveTitleUpdate = (title) => {
+  if (title === void 0 || title === null || title === "") return { ok: true, title: null };
+  if (typeof title !== "string") return { ok: false };
+  const text = title.trim();
+  return text.length >= 3 && text.length <= 255 ? { ok: true, title: text } : { ok: false };
+};
 const isValidUploadId = (value) => isValidMuxId(value);
 const isUploader = (row, userId) => {
   const stamped = Number(row?.uploader_user_id);
@@ -669,18 +675,25 @@ const withUploadErrors = (name, handler) => withSafeErrors(name, async (ctx) => 
     return void 0;
   }
 });
+class MuxAssetNotFoundError extends Error {
+  constructor() {
+    super("Unable to resolve mux-asset");
+    this.name = "MuxAssetNotFoundError";
+  }
+}
+const isMuxAssetNotFound = (error) => error instanceof MuxAssetNotFoundError;
 const resolveMuxAsset = async (filters, account) => {
   let scoped = filters;
   if (account !== void 0) {
     const scope = accountFilter(account);
-    if (scope === null) throw new Error("Unable to resolve mux-asset");
+    if (scope === null) throw new MuxAssetNotFoundError();
     if (Object.keys(scope).length > 0) scoped = { $and: [filters, scope] };
   }
   const muxAssets = await strapi.db.query(ASSET_MODEL).findMany({
     filters: scoped
   });
   const asset = muxAssets ? Array.isArray(muxAssets) ? muxAssets[0] : muxAssets : void 0;
-  if (!asset) throw new Error("Unable to resolve mux-asset");
+  if (!asset) throw new MuxAssetNotFoundError();
   return asset;
 };
 const queryAsset = async (model = ASSET_MODEL, id, action, opts = {}) => {
@@ -1170,9 +1183,14 @@ const update = async (ctx) => {
     return;
   }
   const { title, custom_text_tracks } = ctx.request.body;
+  const titleUpdate = resolveTitleUpdate(title);
+  if (!titleUpdate.ok) {
+    ctx.badRequest("title must be a text of 3 to 255 characters");
+    return;
+  }
   await updateTextTracks(muxAsset2, custom_text_tracks);
-  if (typeof title === "string" && title) {
-    await queryAsset(ASSET_MODEL, documentId, "update", { data: { title } });
+  if (titleUpdate.title !== null) {
+    await queryAsset(ASSET_MODEL, documentId, "update", { data: { title: titleUpdate.title } });
   }
   return { ok: true };
 };
@@ -1380,6 +1398,12 @@ const isValidTextTrackSignature = (key, id, expires, signature, nowMs = Date.now
   const given = Buffer.from(signature, "hex");
   return expected.length === given.length && timingSafeEqual(expected, given);
 };
+const storedTrackIds = async (trackIds) => {
+  const ids = trackIds.filter((id) => typeof id === "string" && id.length > 0);
+  if (ids.length === 0) return /* @__PURE__ */ new Set();
+  const rows = await strapi.db.query(TEXT_TRACK_MODEL).findMany({ where: { track_id: { $in: ids } }, select: ["track_id"] });
+  return new Set(rows.map((row) => row.track_id).filter((id) => typeof id === "string"));
+};
 const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
   const { type, data } = webhookEvent;
   switch (type) {
@@ -1393,6 +1417,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.upload.asset_created webhook - no matching upload_id: ${data.id}`);
         return void 0;
       }
@@ -1413,6 +1438,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.ready webhook - no matching asset_id: ${data.id}`);
         return void 0;
       }
@@ -1429,6 +1455,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.updated webhook - no matching asset_id: ${data.id}`);
         return void 0;
       }
@@ -1445,6 +1472,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.static_renditions.ready webhook - no matching asset_id: ${data.id}`);
         return void 0;
       }
@@ -1462,6 +1490,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.ready webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -1481,6 +1510,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.created webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -1500,6 +1530,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.errored webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -1519,6 +1550,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.skipped webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -1538,6 +1570,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(
           `INFO: Skipping video.asset.static_rendition.deleted webhook - no matching asset_id: ${data.asset_id}`
         );
@@ -1556,6 +1589,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.upload.errored webhook - no matching upload_id: ${data.id}`);
         return void 0;
       }
@@ -1572,6 +1606,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.errored webhook - no matching asset_id: ${data.id}`);
         return void 0;
       }
@@ -1585,11 +1620,13 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           const newTextTracks = completeAssetData.tracks.filter(
             (track) => track.type === "text" && track.text_type === "subtitles" && track.status === "ready" && track.text_source === "generated_vod"
           );
-          if (newTextTracks.length > 0) {
+          const alreadyStored = await storedTrackIds(newTextTracks.map((track) => track.id));
+          const unstoredTracks = newTextTracks.filter((track) => !alreadyStored.has(track.id));
+          if (unstoredTracks.length > 0) {
             try {
               const signedToken = muxAsset2.signed ? (await getService("mux").signPlaybackId(muxAsset2.playback_id, "video", account)).token : void 0;
               const tracksToStore = await Promise.all(
-                newTextTracks.map(async (track) => {
+                unstoredTracks.map(async (track) => {
                   try {
                     const trackUrl = getMuxTextTrackUrl({
                       playback_id: muxAsset2.playback_id,
@@ -1639,6 +1676,7 @@ const processWebhookEvent = async (webhookEvent, account = DEFAULT_ACCOUNT) => {
           }
         ];
       } catch (error) {
+        if (!isMuxAssetNotFound(error)) throw error;
         console.log(`INFO: Skipping video.asset.track.ready webhook - no matching asset_id: ${data.asset_id}`);
         return void 0;
       }
@@ -1824,8 +1862,7 @@ const muxWebhookHandler = async (ctx) => {
     }
   } catch (error) {
     strapi.log.error("Webhook processing failed:", error);
-    ctx.status = 500;
-    ctx.send({ error: "Webhook processing failed" });
+    ctx.send({ error: "Webhook processing failed" }, 500);
   }
 };
 muxWebhookHandler.signatureVerified = true;
@@ -2329,7 +2366,7 @@ const routes = {
     routes: routes$1
   }
 };
-const version = "3.6.1";
+const version = "3.6.2";
 const pluginPkg = {
   version
 };
