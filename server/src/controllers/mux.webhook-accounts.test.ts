@@ -13,11 +13,16 @@ vi.mock('../utils', () => ({
   Config: { getConfig: mocks.getConfig },
   getService: () => ({ getAssetById: mocks.getAssetById, signPlaybackId: mocks.signPlaybackId }),
 }));
-vi.mock('../utils/resolve-mux-asset', () => ({ queryAsset: mocks.queryAsset, resolveMuxAsset: mocks.resolveMuxAsset }));
+vi.mock('../utils/resolve-mux-asset', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/resolve-mux-asset')>()),
+  queryAsset: mocks.queryAsset,
+  resolveMuxAsset: mocks.resolveMuxAsset,
+}));
 vi.mock('../utils/text-tracks', () => ({ storeTextTracks: vi.fn(), getMuxTextTrackUrl: vi.fn() }));
 vi.mock('../utils/text-track-cleanup', () => ({ deleteConfirmedTextTrack: vi.fn() }));
 
 import controller from './mux';
+import { MuxAssetNotFoundError } from '../utils/resolve-mux-asset';
 import routes from '../routes/admin';
 
 const DEFAULT_SECRET = 'wh-default';
@@ -180,7 +185,7 @@ describe('per-account webhooks (v3.6.0)', () => {
   });
 
   it('a row of another account is never updated: no row in the verified account → ignored', async () => {
-    mocks.resolveMuxAsset.mockRejectedValue(new Error('Unable to resolve mux-asset'));
+    mocks.resolveMuxAsset.mockRejectedValue(new MuxAssetNotFoundError());
     const ctx = makeCtx(READY, signed(ERGO_SECRET, READY), 'ERGOBODY');
     await controller.muxWebhookHandler(ctx);
     expect(ctx.send).toHaveBeenCalledWith('ignored');

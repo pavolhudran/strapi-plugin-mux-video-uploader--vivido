@@ -12,7 +12,11 @@ vi.mock('../utils', () => ({
   Config: { getConfig: mocks.getConfig },
   getService: () => ({ getDirectUploadUrl: mocks.getDirectUploadUrl, createRemoteAsset: mocks.createRemoteAsset }),
 }));
-vi.mock('../utils/resolve-mux-asset', () => ({ queryAsset: vi.fn(), resolveMuxAsset: vi.fn() }));
+vi.mock('../utils/resolve-mux-asset', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/resolve-mux-asset')>()),
+  queryAsset: vi.fn(),
+  resolveMuxAsset: vi.fn(),
+}));
 vi.mock('../utils/text-tracks', () => ({
   storeTextTracks: mocks.storeTextTracks,
   getMuxTextTrackUrl: vi.fn(),

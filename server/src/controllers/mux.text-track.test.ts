@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), queryAsset: vi.fn() }));
 
 vi.mock('../utils', () => ({ Config: { getConfig: mocks.getConfig }, getService: vi.fn() }));
-vi.mock('../utils/resolve-mux-asset', () => ({ queryAsset: mocks.queryAsset, resolveMuxAsset: vi.fn() }));
+vi.mock('../utils/resolve-mux-asset', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/resolve-mux-asset')>()),
+  queryAsset: mocks.queryAsset,
+  resolveMuxAsset: vi.fn(),
+}));
 vi.mock('../utils/text-tracks', () => ({
   storeTextTracks: vi.fn(),
   getMuxTextTrackUrl: vi.fn(),

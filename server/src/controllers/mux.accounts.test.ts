@@ -19,7 +19,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../utils', () => ({ Config: { getConfig: mocks.getConfig }, getService: () => mocks.service }));
 vi.mock('../utils/config', () => ({ getConfig: mocks.getConfig }));
-vi.mock('../utils/resolve-mux-asset', () => ({ queryAsset: mocks.queryAsset, resolveMuxAsset: mocks.resolveMuxAsset }));
+vi.mock('../utils/resolve-mux-asset', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/resolve-mux-asset')>()),
+  queryAsset: mocks.queryAsset,
+  resolveMuxAsset: mocks.resolveMuxAsset,
+}));
 vi.mock('../utils/text-tracks', () => ({
   storeTextTracks: mocks.storeTextTracks,
   getMuxTextTrackUrl: vi.fn(),

@@ -40,6 +40,16 @@ export const resolveAssetTitle = (title: unknown): string => {
   return text.length >= 3 ? text : UNTITLED_ASSET_TITLE;
 };
 
+// DF-603: a changed title follows the schema (3 to 255 characters after trimming). No title, null and ''
+// leave the title unchanged (the admin UI sends no title when it was not touched); anything else → 400.
+export type TitleUpdate = { ok: true; title: string | null } | { ok: false };
+export const resolveTitleUpdate = (title: unknown): TitleUpdate => {
+  if (title === undefined || title === null || title === '') return { ok: true, title: null };
+  if (typeof title !== 'string') return { ok: false };
+  const text = title.trim();
+  return text.length >= 3 && text.length <= 255 ? { ok: true, title: text } : { ok: false };
+};
+
 // Mux upload ids have the same shape as the other Mux ids the plugin accepts
 export const isValidUploadId = (value: unknown): value is string => isValidMuxId(value);
 
